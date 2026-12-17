@@ -120,3 +120,14 @@ export function rankItems(query: RankingQuery, items: KnowledgeItem[]): RankedAn
     next_questions,
   };
 }
+
+export function fromTroubleshootingQuery(input: import('@/lib/types').TroubleshootingQuery): RankingQuery {
+  const { instrument_family, issue_category, ...rest } = input;
+  return {
+    ...rest,
+    vendor: instrument_family,
+    issue_category: issue_category.trim() || null,
+    method_conditions: null,
+    already_checked: [],
+  };
+}

@@ -109,9 +109,6 @@ export async function runAcquisitionPipeline(
       // Quality gate: discard items that fall below the minimum composite threshold.
       if (quality.composite < minQuality) {
         stats.items_skipped_weak_source++;
-        stats.errors.push(
-          `Skipped (quality ${quality.composite.toFixed(2)} < ${minQuality}): ${raw.source_id}`,
-        );
         continue;
       }
 

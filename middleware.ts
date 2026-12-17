@@ -1,3 +1,4 @@
+import { hasAppAccess } from '@/lib/auth-shared';
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
@@ -47,17 +48,19 @@ export async function middleware(request: NextRequest) {
     }
   }
 
-  // Let API routes through — they handle their own auth
-  if (pathname.startsWith('/api/')) {
+  const api = pathname.startsWith('/api/');
+  if (pathname.startsWith('/api/auth/') || pathname === '/api/health') {
     return NextResponse.next();
   }
+  const unavailable = () => NextResponse.json({ error: 'Access check unavailable' }, { status: 503 });
+  const forbidden = () => NextResponse.json({ error: 'Access denied' }, { status: 403 });
 
   // Build response that will carry refreshed session cookies
   let response = NextResponse.next({ request: { headers: request.headers } });
 
   // Guard: only create Supabase client if env vars are available
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
-    return response;
+    return PUBLIC_ROUTES.has(pathname) ? response : unavailable();
   }
 
   const supabase = createServerClient(
@@ -83,25 +86,6 @@ export async function middleware(request: NextRequest) {
     // Refresh session (important — keeps JWT fresh)
     const { data: { user } } = await supabase.auth.getUser();
 
-    // ── Admin routes ──────────────────────────────────────────────────────────
-    if (pathname.startsWith('/admin')) {
-      if (!user) {
-        const url = request.nextUrl.clone();
-        url.pathname = '/login';
-        url.searchParams.set('redirect', pathname);
-        return NextResponse.redirect(url);
-      }
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .single();
-      if (profile?.role !== 'admin') {
-        return NextResponse.redirect(new URL('/ask', request.url));
-      }
-      return response;
-    }
-
     // ── Public routes ─────────────────────────────────────────────────────────
     if (PUBLIC_ROUTES.has(pathname)) {
       // Authenticated users landing on auth pages → send to app
@@ -113,6 +97,7 @@ export async function middleware(request: NextRequest) {
 
     // ── Protected routes ─────────────────────────────────────────────────────
     if (!user) {
+      if (api) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       const url = request.nextUrl.clone();
       url.pathname = '/login';
       if (pathname !== '/ask') url.searchParams.set('redirect', pathname);
@@ -126,30 +111,30 @@ export async function middleware(request: NextRequest) {
       .eq('id', user.id)
       .single();
 
-    if (profile) {
-      if (profile.role === 'blocked_user') {
-        return NextResponse.redirect(new URL('/login?error=blocked', request.url));
-      }
-      if (profile.locked_until && new Date(profile.locked_until) > new Date()) {
-        return NextResponse.redirect(new URL('/login?error=locked', request.url));
-      }
-      if (
-        profile.role === 'trial_user' &&
-        profile.trial_ends_at &&
-        new Date(profile.trial_ends_at) < new Date() &&
-        !pathname.startsWith('/upgrade')
-      ) {
-        return NextResponse.redirect(new URL('/upgrade?reason=trial_expired', request.url));
-      }
+    if (!profile) return unavailable();
+    if (profile.role === 'blocked_user' ||
+        (profile.locked_until && Date.parse(profile.locked_until) > Date.now())) {
+      if (api) return forbidden();
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
+      if (error) return forbidden();
+      const reason = profile.role === 'blocked_user' ? 'blocked' : 'locked';
+      const redirect = NextResponse.redirect(new URL('/login?error=' + reason, request.url));
+      response.cookies.getAll().forEach(cookie => redirect.cookies.set(cookie));
+      return redirect;
     }
 
+    const adminOnly = pathname.startsWith('/admin') || pathname.startsWith('/api/admin/') ||
+      pathname === '/api/refresh' || (pathname === '/api/knowledge' && request.method !== 'GET');
+    if (adminOnly && profile.role !== 'admin') {
+      return api ? forbidden() : NextResponse.redirect(new URL('/ask', request.url));
+    }
+    const billing = pathname.startsWith('/upgrade') || pathname === '/api/stripe/checkout';
+    if (!billing && !hasAppAccess(profile)) {
+      return api ? forbidden() : NextResponse.redirect(new URL('/upgrade?reason=trial_expired', request.url));
+    }
     return response;
   } catch {
-    // Supabase unreachable — let public/auth pages through, block protected routes
-    if (PUBLIC_ROUTES.has(pathname) || pathname.startsWith('/api/')) {
-      return response;
-    }
-    return NextResponse.redirect(new URL('/login', request.url));
+    return PUBLIC_ROUTES.has(pathname) ? response : unavailable();
   }
 }
 

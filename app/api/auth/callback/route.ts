@@ -38,29 +38,10 @@ export async function GET(request: NextRequest) {
       }
     );
 
-    const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
 
-    if (!error) {
-      // Ensure profile row exists (handles case where DB trigger hasn't run)
-      const user = data.session?.user;
-      if (user) {
-        try {
-          const trialEndsAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
-          await supabase.from('profiles').upsert(
-            {
-              id: user.id,
-              email: user.email ?? null,
-              full_name: (user.user_metadata?.full_name as string) ?? null,
-              trial_ends_at: trialEndsAt,
-            },
-            { onConflict: 'id', ignoreDuplicates: true }
-          );
-        } catch {
-          // Profile table may not exist yet — redirect anyway
-        }
-      }
-      return response;
-    }
+    // Profile provisioning is handled by the auth.users database trigger.
+    if (!error) return response;
   }
 
   return NextResponse.redirect(`${origin}/login?error=callback`);

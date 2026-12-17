@@ -62,16 +62,22 @@ create index if not exists idx_cp_status    on cleaning_procedures(validation_st
 -- This is a shared cache table (not user-specific data).
 alter table cleaning_procedures enable row level security;
 
+-- Reapply safely when the original 011 cleaning migration was installed manually.
+drop policy if exists "Authenticated users can read cleaning procedures" on cleaning_procedures;
 create policy "Authenticated users can read cleaning procedures"
   on cleaning_procedures for select
   to authenticated
   using (true);
 
+-- Reapply safely when the original 011 cleaning migration was installed manually.
+drop policy if exists "Authenticated users can insert cleaning procedures" on cleaning_procedures;
 create policy "Authenticated users can insert cleaning procedures"
   on cleaning_procedures for insert
   to authenticated
   with check (true);
 
+-- Reapply safely when the original 011 cleaning migration was installed manually.
+drop policy if exists "Authenticated users can delete cleaning procedures" on cleaning_procedures;
 create policy "Authenticated users can delete cleaning procedures"
   on cleaning_procedures for delete
   to authenticated

@@ -177,8 +177,10 @@ describe('scoreItem (composite)', () => {
   });
 
   it('agreement_bonus increases total score', () => {
-    const without = scoreItem(baseQuery, baseItem, 0, nowMs);
-    const with_   = scoreItem(baseQuery, baseItem, 0.05, nowMs);
-    expect(with_.total).toBeGreaterThan(without.total);
+    const older = { ...baseItem, updated_at: '2000-01-01T00:00:00Z' };
+    const without = scoreItem(baseQuery, older, 0, nowMs);
+    const boosted = scoreItem(baseQuery, older, 0.05, nowMs);
+    expect(boosted.total).toBeGreaterThan(without.total);
+    expect(scoreItem(baseQuery, baseItem, 0.05, nowMs).total).toBe(1);
   });
 });
