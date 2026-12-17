@@ -8,6 +8,7 @@ const baseStats: PipelineRunStats = {
   sources_skipped_unchanged: 0,
   items_fetched: 5,
   items_extracted: 5,
+  items_skipped_weak_source: 0,
   items_new: 3,
   items_updated: 1,
   items_duplicate: 1,

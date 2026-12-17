@@ -7,7 +7,7 @@ export type Json =
   | Json[];
 
 export type UserRole = 'admin' | 'paid_user' | 'trial_user' | 'blocked_user';
-export type SubscriptionStatus = 'none' | 'trialing' | 'active' | 'past_due' | 'canceled' | 'unpaid';
+export type SubscriptionStatus = 'none' | 'trialing' | 'active' | 'past_due' | 'canceled' | 'unpaid' | 'paused' | 'incomplete' | 'incomplete_expired';
 
 export interface Profile {
   id: string;
