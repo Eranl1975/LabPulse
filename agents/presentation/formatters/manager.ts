@@ -12,10 +12,11 @@ function deriveUrgency(confidence: number, stop_conditions: string[]): string {
 }
 
 function deriveDataQualityRisk(answer: RankedAnswer): string {
-  if (answer.stop_conditions.length > 0) {
-    return `Risk present — "${answer.stop_conditions[0]}". Quarantine affected results.`;
-  }
   const hasConflict = answer.uncertainties.some(u => u.toLowerCase().includes('conflict'));
+  if (answer.stop_conditions.length > 0) {
+    const warning = hasConflict ? ' Conflicting evidence requires review.' : '';
+    return `Risk present — "${answer.stop_conditions[0]}". Quarantine affected results.${warning}`;
+  }
   if (hasConflict) {
     return 'Conflicting evidence. Verify with instrument specialist before releasing results.';
   }
