@@ -15,7 +15,10 @@ vi.mock('@/lib/billing-db', () => ({
     rpc: m.rpc,
     from: (table: string) => ({
       select: () => ({ eq: () => ({ maybeSingle: table === 'subscriptions' ? m.saved : m.lookup, single: m.lookup }) }),
-      update: () => ({ eq: () => ({ is: () => ({ select: () => ({ single: m.save }) }) }) }),
+      update: () => ({ eq: () => {
+        const rest = () => ({ select: () => ({ single: m.save }) });
+        return { is: rest, eq: rest };
+      } }),
     }),
   }),
 }));
@@ -75,9 +78,32 @@ it('ends a saved subscription whose customer was deleted in Stripe', async () =>
   expect((await send()).status).toBe(200);
   const { payload } = m.rpc.mock.calls[0][1];
   expect(payload).toMatchObject({ user_id: 'owner', status: 'canceled' });
-  expect(Date.parse(payload.synced_at)).toBeGreaterThan(0);
   m.saved.mockResolvedValue({ data: null, error: { message: 'down' } });
   expect((await send()).status).toBe(500);
+});
+
+it('saves again when Stripe changed while the first state was being saved', async () => {
+  const state = (status: string) => ({ id: 'sub', customer: 'cus', status, cancel_at_period_end: false, items: { data: [] } });
+  m.retrieveSub.mockResolvedValueOnce(state('active')).mockResolvedValue(state('past_due'));
+  expect((await send()).status).toBe(200);
+  expect(m.rpc.mock.calls.map(c => c[1].payload.status)).toEqual(['active', 'past_due']);
+  let n = 0;
+  m.retrieveSub.mockImplementation(async () => state(n++ % 2 ? 'active' : 'past_due'));
+  expect((await send()).status).toBe(500); // Stripe sends the event again
+});
+
+it('replaces a customer that was deleted in Stripe before opening a checkout', async () => {
+  m.lookup.mockResolvedValue({ data: { stripe_customer_id: 'gone', email: 'u@example.org' }, error: null });
+  m.retrieveCustomer.mockResolvedValueOnce({ deleted: true }).mockResolvedValueOnce({ id: 'gone' });
+  m.createCustomer.mockResolvedValue({ id: 'new' });
+  m.save.mockResolvedValue({ error: null });
+  m.createSession.mockResolvedValue({ url: 'https://pay.example' });
+  const open = () => checkout(new NextRequest('https://example.org/api/stripe/checkout', { method: 'POST' }));
+  expect((await open()).status).toBe(200);
+  expect(m.createSession.mock.calls[0][0].customer).toBe('new');
+  await open(); // the customer still exists
+  expect(m.createSession.mock.calls[1][0].customer).toBe('gone');
+  expect(m.createCustomer).toHaveBeenCalledTimes(1);
 });
 
 it('does not open a checkout when the customer id could not be stored', async () => {

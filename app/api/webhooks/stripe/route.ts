@@ -47,8 +47,7 @@ export async function POST(request: NextRequest) {
     if (subscription) {
       // Fetch the latest state on retries and out-of-order deliveries.
       const id = typeof subscription === 'string' ? subscription : subscription.id;
-      const readAt = new Date().toISOString();
-      const sub = await stripe.subscriptions.retrieve(id);
+      let sub = await stripe.subscriptions.retrieve(id);
       const customerId = typeof sub.customer === 'string' ? sub.customer : sub.customer.id;
       const db = billingDb();
       // A saved subscription keeps its owner, also when its customer was deleted
@@ -65,7 +64,15 @@ export async function POST(request: NextRequest) {
         log.warn('unmatched-customer', 'subscription event for a customer without a LabPulse user', { event: event.id });
         return NextResponse.json({ received: true });
       }
-      await upsertSubscription(db, userId, sub, readAt);
+      // Two events can be handled at once and saved in the wrong order. Whoever
+      // saves last also reads after saving, so the saved state ends up current.
+      for (let attempt = 0; ; attempt++) {
+        const saving = subscriptionState(sub);
+        await upsertSubscription(db, userId, sub);
+        sub = await stripe.subscriptions.retrieve(id);
+        if (JSON.stringify(subscriptionState(sub)) === JSON.stringify(saving)) break;
+        if (attempt === 2) throw new Error('subscription keeps changing');
+      }
     }
     return NextResponse.json({ received: true });
   } catch (err) {
@@ -83,9 +90,14 @@ async function userIdFromCustomer(customerId: string): Promise<string | null> {
 async function upsertSubscription(
   supabase: ReturnType<typeof billingDb>,
   userId: string,
-  sub: Stripe.Subscription,
-  readAt: string
+  sub: Stripe.Subscription
 ) {
+  const payload = { user_id: userId, ...subscriptionState(sub) };
+  const { error } = await supabase.rpc('sync_subscription', { payload });
+  if (error) throw error;
+}
+
+function subscriptionState(sub: Stripe.Subscription) {
   const firstItem = sub.items.data[0];
   const priceId   = firstItem?.price?.id ?? null;
   // In Stripe v22, current_period_start/end are on the subscription item, not the subscription
@@ -96,9 +108,7 @@ async function upsertSubscription(
     ? new Date(firstItem.current_period_end * 1000).toISOString()
     : null;
 
-  const payload = {
-    user_id: userId,
-    synced_at: readAt,
+  return {
     stripe_subscription_id: sub.id,
     stripe_customer_id: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
     stripe_price_id: priceId,
@@ -107,6 +117,4 @@ async function upsertSubscription(
     current_period_end: end,
     cancel_at_period_end: sub.cancel_at_period_end,
   };
-  const { error } = await supabase.rpc('sync_subscription', { payload });
-  if (error) throw error;
 }

@@ -53,9 +53,6 @@ alter table public.profiles add constraint profiles_subscription_status_check
   check (subscription_status in ('none','active','trialing','past_due','unpaid','canceled',
                                  'incomplete','incomplete_expired','paused'));
 
--- When the saved state was read from Stripe, so that a slow event cannot undo a newer one.
-alter table public.subscriptions add column if not exists synced_at timestamptz;
-
 -- One transaction for both records. Only the billing backend may invoke this.
 create or replace function public.sync_subscription(payload jsonb)
 returns void language plpgsql security invoker set search_path = '' as $$
@@ -82,19 +79,16 @@ begin
 
   select * into old from public.subscriptions where stripe_subscription_id = sub.stripe_subscription_id;
   if old.user_id = sub.user_id and old.stripe_customer_id = sub.stripe_customer_id
-     and (old.synced_at > sub.synced_at
-          -- Stripe never reopens these two; any other state was read before the end
-          or (old.status in ('canceled','incomplete_expired') and sub.status <> old.status)) then
-    return; -- the saved state is newer
+     and old.status in ('canceled','incomplete_expired') and sub.status <> old.status then
+    return; -- Stripe never reopens these two, so the event was read before the end
   end if;
 
   insert into public.subscriptions
-    (synced_at, user_id, stripe_subscription_id, stripe_customer_id, stripe_price_id, status,
+    (user_id, stripe_subscription_id, stripe_customer_id, stripe_price_id, status,
      current_period_start, current_period_end, cancel_at_period_end)
-  values (sub.synced_at, sub.user_id, sub.stripe_subscription_id, sub.stripe_customer_id, sub.stripe_price_id,
+  values (sub.user_id, sub.stripe_subscription_id, sub.stripe_customer_id, sub.stripe_price_id,
           sub.status, sub.current_period_start, sub.current_period_end, sub.cancel_at_period_end)
   on conflict (stripe_subscription_id) do update set
-    synced_at = coalesce(excluded.synced_at, subscriptions.synced_at),
     stripe_price_id = excluded.stripe_price_id, status = excluded.status,
     current_period_start = excluded.current_period_start, current_period_end = excluded.current_period_end,
     cancel_at_period_end = excluded.cancel_at_period_end, updated_at = now()
