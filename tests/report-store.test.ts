@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   addReport, getReports, saveReports, snapshotAnswer, updateReportFormat, updateReportStatus, MAX_SAVED_ANALYSES,
-  claimUnownedReports, countUnownedReports,
+  claimUnownedReports, countUnownedReports, deleteUnownedReports,
 } from '@/lib/reportStore';
 import { buildQuickSummary } from '@/lib/quick-summary';
 import { runTroubleshootingPipeline } from '@/lib/troubleshooting-pipeline';
@@ -144,6 +144,23 @@ describe('separation between accounts in one browser', () => {
     store.setItem('LABPULSE_REPORTS', JSON.stringify([base('old')]));
     store.quota = 10;
     expect(claimUnownedReports('alice')).toBe(false);
+    expect(countUnownedReports()).toBe(1);
+  });
+
+  it('deletes only the ownerless reports, never those of an account', () => {
+    store.setItem('LABPULSE_REPORTS', JSON.stringify([base('old')]));
+    addReport('alice', base('a1'));
+    addReport('bob', base('b1'));
+    expect(deleteUnownedReports()).toBe(true);
+    expect(countUnownedReports()).toBe(0);
+    expect(getReports('alice').map(r => r.id)).toEqual(['a1']);
+    expect(getReports('bob').map(r => r.id)).toEqual(['b1']);
+  });
+
+  it('says so when the ownerless reports could not be deleted', () => {
+    store.setItem('LABPULSE_REPORTS', JSON.stringify([base('old')]));
+    store.removeItem = () => { throw new DOMException('denied', 'SecurityError'); };
+    expect(deleteUnownedReports()).toBe(false);
     expect(countUnownedReports()).toBe(1);
   });
 

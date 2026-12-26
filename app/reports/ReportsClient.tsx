@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import type { LabReport, ReportStatus, AnalyticsSummary } from '@/lib/types';
-import { getReports, getAnalyticsSummary, countUnownedReports, claimUnownedReports } from '@/lib/reportStore';
+import { getReports, getAnalyticsSummary, countUnownedReports, claimUnownedReports, deleteUnownedReports } from '@/lib/reportStore';
 import ReportModal from '@/components/ReportModal';
 import SavedReportViewer from '@/components/SavedReportViewer';
 import { reportHtml } from '@/lib/report-html';
@@ -302,6 +302,18 @@ export default function ReportsClient({ userId }: { userId: string }) {
                   }}
                 >
                   These are mine: move them
+                </button>{' '}
+                <button
+                  type="button"
+                  className="lab-btn lab-btn-secondary lab-btn-sm"
+                  style={{ color: '#b91c1c', borderColor: '#fca5a5' }}
+                  onClick={() => {
+                    if (!window.confirm(`Permanently delete ${unowned === 1 ? 'this older report' : `these ${unowned} older reports`} from this browser? There is no other copy, so this cannot be undone. If someone else who uses this browser may need them, cancel.`)) return;
+                    if (!deleteUnownedReports()) window.alert('The reports could not be deleted (browser storage is unavailable). Nothing was changed.');
+                    reload();
+                  }}
+                >
+                  Delete them
                 </button>
               </div>
             )}

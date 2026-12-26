@@ -49,6 +49,16 @@ export function claimUnownedReports(userId: string): boolean {
   return true;
 }
 
+/** Delete the unowned reports for good. They exist only in this browser. */
+export function deleteUnownedReports(): boolean {
+  try {
+    localStorage.removeItem(LEGACY_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Save, never throwing. Saved analyses are the large part of the history, so
  * when storage is full they are dropped from the oldest reports first; the
