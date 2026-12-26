@@ -146,4 +146,13 @@ describe('separation between accounts in one browser', () => {
     expect(claimUnownedReports('alice')).toBe(false);
     expect(countUnownedReports()).toBe(1);
   });
+
+  it('never drops an analysis to make room for the move', () => {
+    const big = { ...base('old'), answer: { text: 'x'.repeat(5000) } as unknown as RankedAnswerV2 };
+    store.setItem('LABPULSE_REPORTS', JSON.stringify([big]));
+    store.quota = 3000;
+    expect(claimUnownedReports('alice')).toBe(false);
+    expect(getReports('alice')).toEqual([]);
+    expect(JSON.parse(store.getItem('LABPULSE_REPORTS')!)).toEqual([big]);
+  });
 });

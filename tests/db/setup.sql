@@ -7,4 +7,7 @@ create function auth.uid() returns uuid language sql stable as
 grant usage on schema auth, public to anon, authenticated, service_role;
 alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
 alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
-create table public.knowledge_items (id int, technique text, issue_category text);
+create table public.knowledge_items (id int, technique text, issue_category text, is_deprecated boolean, deleted_at timestamptz);
+create table public.sources (id int);
+create table public.source_refresh_runs (id int);
+create table public.agent_runs (id int);

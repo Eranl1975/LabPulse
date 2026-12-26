@@ -3,16 +3,12 @@
 --
 -- Deliberately NOT restored: the recursive profiles policies (they made every
 -- profile read fail) and profiles_insert_trigger (anyone could insert a profile
--- with any role). Backfilled customer ids and profiles are kept; both are correct data.
+-- with any role), and the admin policies that ignored a locked account.
+-- Backfilled customer ids and profiles are kept; both are correct data. The wider
+-- list of subscription states is kept too: narrowing it would mean rewriting real
+-- billing states, and the previous version never writes the added ones.
 begin;
 
 drop function if exists public.sync_subscription(jsonb);
-
--- The older constraint does not know these states; the old code could not store them.
-update public.profiles set subscription_status = 'none'
-  where subscription_status in ('incomplete', 'incomplete_expired', 'paused');
-alter table public.profiles drop constraint if exists profiles_subscription_status_check;
-alter table public.profiles add constraint profiles_subscription_status_check
-  check (subscription_status in ('none', 'trialing', 'active', 'past_due', 'canceled', 'unpaid'));
 
 commit;

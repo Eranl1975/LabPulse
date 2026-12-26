@@ -25,6 +25,29 @@ create policy profiles_select_admin on public.profiles for select to authenticat
 create policy profiles_update_admin on public.profiles for update to authenticated
   using (public.current_user_is_admin()) with check (public.current_user_is_admin());
 
+-- The other admin policies read the role directly, so a locked admin still passed.
+drop policy if exists subscriptions_select_admin on public.subscriptions;
+create policy subscriptions_select_admin on public.subscriptions for select to authenticated
+  using (public.current_user_is_admin());
+drop policy if exists admin_audit_select_admin on public.admin_audit_logs;
+create policy admin_audit_select_admin on public.admin_audit_logs for select to authenticated
+  using (public.current_user_is_admin());
+drop policy if exists admin_audit_insert_admin on public.admin_audit_logs;
+create policy admin_audit_insert_admin on public.admin_audit_logs for insert to authenticated
+  with check (public.current_user_is_admin());
+drop policy if exists query_history_admin on public.query_history;
+create policy query_history_admin on public.query_history for select to authenticated
+  using (public.current_user_is_admin());
+drop policy if exists usage_metrics_admin on public.usage_metrics;
+create policy usage_metrics_admin on public.usage_metrics for all to authenticated
+  using (public.current_user_is_admin()) with check (public.current_user_is_admin());
+drop policy if exists "Admins can read refresh runs" on public.source_refresh_runs;
+create policy "Admins can read refresh runs" on public.source_refresh_runs for select to authenticated
+  using (public.current_user_is_admin());
+drop policy if exists "Admins can read agent runs" on public.agent_runs;
+create policy "Admins can read agent runs" on public.agent_runs for select to authenticated
+  using (public.current_user_is_admin());
+
 alter table public.profiles drop constraint if exists profiles_subscription_status_check;
 alter table public.profiles add constraint profiles_subscription_status_check
   check (subscription_status in ('none','active','trialing','past_due','unpaid','canceled',
@@ -35,8 +58,24 @@ create or replace function public.sync_subscription(payload jsonb)
 returns void language plpgsql security invoker set search_path = '' as $$
 declare
   sub public.subscriptions;
+  best public.subscriptions;
+  linked text;
 begin
   sub := jsonb_populate_record(null::public.subscriptions, payload);
+
+  -- Lock the profile, so that two events for one user are handled in turn.
+  select stripe_subscription_id into linked from public.profiles where id = sub.user_id for update;
+  if not found then raise exception 'Missing billing profile'; end if;
+
+  -- A user may have several Stripe customers (the webhook reads the owner from
+  -- Stripe), but a customer never belongs to two users.
+  if exists (select 1 from public.profiles
+             where stripe_customer_id = sub.stripe_customer_id and id <> sub.user_id)
+     or exists (select 1 from public.subscriptions
+                where stripe_customer_id = sub.stripe_customer_id and user_id <> sub.user_id) then
+    raise exception 'Customer belongs to another user';
+  end if;
+
   insert into public.subscriptions
     (user_id, stripe_subscription_id, stripe_customer_id, stripe_price_id, status,
      current_period_start, current_period_end, cancel_at_period_end)
@@ -49,20 +88,21 @@ begin
   where subscriptions.user_id = excluded.user_id and subscriptions.stripe_customer_id = excluded.stripe_customer_id;
   if not found then raise exception 'Subscription owner mismatch'; end if;
 
+  -- Access follows all subscriptions of the user, not only the one in this event:
+  -- a paying one first, then the one already linked, then the newest.
+  select * into best from public.subscriptions s where s.user_id = sub.user_id
+  order by s.status in ('active','trialing') desc,
+           s.stripe_subscription_id is not distinct from linked desc,
+           s.created_at desc, s.id
+  limit 1;
+
   -- The security roles (admin, blocked_user) are never changed by billing.
-  update public.profiles set stripe_customer_id = sub.stripe_customer_id,
-    stripe_subscription_id = sub.stripe_subscription_id,
-    subscription_status = sub.status, subscription_period_end = sub.current_period_end,
+  update public.profiles set stripe_customer_id = best.stripe_customer_id,
+    stripe_subscription_id = best.stripe_subscription_id,
+    subscription_status = best.status, subscription_period_end = best.current_period_end,
     role = case when role in ('admin','blocked_user') then role
-                when sub.status in ('active','trialing') then 'paid_user' else 'trial_user' end
-  where id = sub.user_id
-    and (stripe_customer_id is null or stripe_customer_id = sub.stripe_customer_id)
-    and (stripe_subscription_id is null or stripe_subscription_id = sub.stripe_subscription_id
-         or sub.status in ('active','trialing'));
-  if not found and not exists (select 1 from public.profiles
-    where id = sub.user_id and stripe_customer_id = sub.stripe_customer_id) then
-    raise exception 'Missing billing profile';
-  end if;
+                when best.status in ('active','trialing') then 'paid_user' else 'trial_user' end
+  where id = sub.user_id;
 end;
 $$;
 revoke all on function public.sync_subscription(jsonb) from public, anon, authenticated;

@@ -29,7 +29,10 @@ export function countUnownedReports(): number {
   return read(LEGACY_KEY).length;
 }
 
-/** Move the unowned reports into this account. They stay put unless the save worked. */
+/**
+ * Move the unowned reports into this account. Everything is saved as it is or
+ * nothing changes: unlike saveReports, this never drops an analysis to make room.
+ */
 export function claimUnownedReports(userId: string): boolean {
   const unowned = read(LEGACY_KEY);
   if (!userId || unowned.length === 0) return false;
@@ -37,7 +40,11 @@ export function claimUnownedReports(userId: string): boolean {
   const known = new Set(own.map(r => r.id));
   const merged = [...own, ...unowned.filter(r => !known.has(r.id))]
     .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-  if (!saveReports(userId, merged)) return false;
+  try {
+    localStorage.setItem(keyFor(userId), JSON.stringify(merged));
+  } catch {
+    return false;
+  }
   localStorage.removeItem(LEGACY_KEY);
   return true;
 }

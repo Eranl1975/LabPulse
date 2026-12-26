@@ -26,6 +26,28 @@ select dbtest.check((select count(*) from public.profiles) = 5, 'an admin reads 
 with u as (update public.profiles set locked_until = null where email = 'two@example.org' returning 1)
   select dbtest.check((select count(*) from u) = 1, 'an admin updates a profile');
 
+-- Every admin policy, then the same reads by the admin whose account is locked
+reset role;
+insert into public.subscriptions (user_id, stripe_subscription_id, stripe_customer_id, status)
+  values ('00000000-0000-0000-0000-000000000002', 'sub_seen', 'cus_seen', 'canceled');
+insert into public.admin_audit_logs (admin_id, action) values ('00000000-0000-0000-0000-00000000000a', 'test');
+insert into public.usage_metrics (user_id, action) values ('00000000-0000-0000-0000-000000000002', 'query');
+insert into public.source_refresh_runs values (1);
+insert into public.agent_runs values (1);
+create function dbtest.admin_view() returns text language sql as $$
+  select concat_ws(',', (select count(*) from public.subscriptions), (select count(*) from public.admin_audit_logs),
+    (select count(*) from public.query_history), (select count(*) from public.usage_metrics),
+    (select count(*) from public.source_refresh_runs), (select count(*) from public.agent_runs)) $$;
+set role authenticated;
+select dbtest.check(dbtest.admin_view() = '1,1,1,1,1,1', 'an admin reads every admin table: ' || dbtest.admin_view());
+reset role;
+update public.profiles set locked_until = now() + interval '1 hour' where email = 'admin@example.org';
+set role authenticated;
+select dbtest.check(dbtest.admin_view() = '0,0,0,0,0,0', 'a locked admin reads nothing: ' || dbtest.admin_view());
+reset role;
+update public.profiles set locked_until = null where email = 'admin@example.org';
+delete from public.subscriptions;
+
 set role anon;
 set request.jwt.claim.sub = '';
 select dbtest.check((select count(*) from public.profiles) = 0, 'anonymous visitors read nothing');
@@ -63,11 +85,22 @@ do $$ begin
 exception when raise_exception then
   if sqlerrm like 'FAILED%' then raise; end if;
 end $$;
+select dbtest.check((select count(*) from public.subscriptions where user_id = '00000000-0000-0000-0000-000000000002') = 0,
+  'a refused sync leaves no half-written subscription');
+
+-- A second Stripe customer of the same user, and two paid subscriptions at once
+select dbtest.sync('1', 'cus_other', 'sub_9', 'active');
+select dbtest.check(dbtest.prof('1') = 'paid_user/active/sub_2', 'a second active subscription is accepted');
+select dbtest.sync('1', 'cus_1', 'sub_2', 'canceled');
+select dbtest.check(dbtest.prof('1') = 'paid_user/active/sub_9', 'the other active subscription keeps the access');
+select dbtest.check((select stripe_customer_id from public.profiles where email = 'one@example.org') = 'cus_other',
+  'the profile points at the customer who pays');
 do $$ begin
-  perform dbtest.sync('1', 'cus_other', 'sub_9', 'active');
-  raise exception 'FAILED: profile accepted another customer';
+  perform dbtest.sync('2', 'cus_1', 'sub_x', 'active');
+  raise exception 'FAILED: a customer of one user was used by another';
 exception when raise_exception then
   if sqlerrm like 'FAILED%' then raise; end if;
 end $$;
-select dbtest.check((select count(*) from public.subscriptions where stripe_subscription_id = 'sub_9') = 0,
-  'a refused sync leaves no half-written subscription');
+select dbtest.sync('1', 'cus_other', 'sub_9', 'canceled');
+select dbtest.check(dbtest.prof('1') = 'trial_user/canceled/sub_9', 'access ends with the last active subscription');
+select dbtest.sync('2', 'cus_p', 'sub_p', 'paused');
