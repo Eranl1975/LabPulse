@@ -47,19 +47,25 @@ export async function POST(request: NextRequest) {
     if (subscription) {
       // Fetch the latest state on retries and out-of-order deliveries.
       const id = typeof subscription === 'string' ? subscription : subscription.id;
+      const readAt = new Date().toISOString();
       const sub = await stripe.subscriptions.retrieve(id);
       const customerId = typeof sub.customer === 'string' ? sub.customer : sub.customer.id;
       const db = billingDb();
+      // A saved subscription keeps its owner, also when its customer was deleted
+      // in Stripe or is not the one the profile points at.
+      const saved = await db.from('subscriptions').select('user_id')
+        .eq('stripe_subscription_id', sub.id).maybeSingle();
+      if (saved.error) throw saved.error;
       const { data, error } = await db.from('profiles').select('id')
         .eq('stripe_customer_id', customerId).maybeSingle();
       if (error) throw error;
       // Older checkouts never stored the customer on the profile; Stripe holds the link.
-      const userId = data?.id ?? await userIdFromCustomer(customerId);
+      const userId = saved.data?.user_id ?? data?.id ?? await userIdFromCustomer(customerId);
       if (!userId) {
         log.warn('unmatched-customer', 'subscription event for a customer without a LabPulse user', { event: event.id });
         return NextResponse.json({ received: true });
       }
-      await upsertSubscription(db, userId, sub);
+      await upsertSubscription(db, userId, sub, readAt);
     }
     return NextResponse.json({ received: true });
   } catch (err) {
@@ -77,7 +83,8 @@ async function userIdFromCustomer(customerId: string): Promise<string | null> {
 async function upsertSubscription(
   supabase: ReturnType<typeof billingDb>,
   userId: string,
-  sub: Stripe.Subscription
+  sub: Stripe.Subscription,
+  readAt: string
 ) {
   const firstItem = sub.items.data[0];
   const priceId   = firstItem?.price?.id ?? null;
@@ -91,6 +98,7 @@ async function upsertSubscription(
 
   const payload = {
     user_id: userId,
+    synced_at: readAt,
     stripe_subscription_id: sub.id,
     stripe_customer_id: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
     stripe_price_id: priceId,

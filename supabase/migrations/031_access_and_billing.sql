@@ -53,12 +53,16 @@ alter table public.profiles add constraint profiles_subscription_status_check
   check (subscription_status in ('none','active','trialing','past_due','unpaid','canceled',
                                  'incomplete','incomplete_expired','paused'));
 
+-- When the saved state was read from Stripe, so that a slow event cannot undo a newer one.
+alter table public.subscriptions add column if not exists synced_at timestamptz;
+
 -- One transaction for both records. Only the billing backend may invoke this.
 create or replace function public.sync_subscription(payload jsonb)
 returns void language plpgsql security invoker set search_path = '' as $$
 declare
   sub public.subscriptions;
   best public.subscriptions;
+  old public.subscriptions;
   linked text;
 begin
   sub := jsonb_populate_record(null::public.subscriptions, payload);
@@ -76,12 +80,21 @@ begin
     raise exception 'Customer belongs to another user';
   end if;
 
+  select * into old from public.subscriptions where stripe_subscription_id = sub.stripe_subscription_id;
+  if old.user_id = sub.user_id and old.stripe_customer_id = sub.stripe_customer_id
+     and (old.synced_at > sub.synced_at
+          -- Stripe never reopens these two; any other state was read before the end
+          or (old.status in ('canceled','incomplete_expired') and sub.status <> old.status)) then
+    return; -- the saved state is newer
+  end if;
+
   insert into public.subscriptions
-    (user_id, stripe_subscription_id, stripe_customer_id, stripe_price_id, status,
+    (synced_at, user_id, stripe_subscription_id, stripe_customer_id, stripe_price_id, status,
      current_period_start, current_period_end, cancel_at_period_end)
-  values (sub.user_id, sub.stripe_subscription_id, sub.stripe_customer_id, sub.stripe_price_id,
+  values (sub.synced_at, sub.user_id, sub.stripe_subscription_id, sub.stripe_customer_id, sub.stripe_price_id,
           sub.status, sub.current_period_start, sub.current_period_end, sub.cancel_at_period_end)
   on conflict (stripe_subscription_id) do update set
+    synced_at = coalesce(excluded.synced_at, subscriptions.synced_at),
     stripe_price_id = excluded.stripe_price_id, status = excluded.status,
     current_period_start = excluded.current_period_start, current_period_end = excluded.current_period_end,
     cancel_at_period_end = excluded.cancel_at_period_end, updated_at = now()
@@ -89,9 +102,10 @@ begin
   if not found then raise exception 'Subscription owner mismatch'; end if;
 
   -- Access follows all subscriptions of the user, not only the one in this event:
-  -- a paying one first, then the one already linked, then the newest.
+  -- a paying one first, then one that has not ended, then the one already linked, then the newest.
   select * into best from public.subscriptions s where s.user_id = sub.user_id
   order by s.status in ('active','trialing') desc,
+           s.status not in ('canceled','incomplete_expired') desc,
            s.stripe_subscription_id is not distinct from linked desc,
            s.created_at desc, s.id
   limit 1;

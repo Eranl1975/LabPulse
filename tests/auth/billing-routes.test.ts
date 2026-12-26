@@ -6,15 +6,15 @@ import { POST as checkout } from '@/app/api/stripe/checkout/route';
 
 const m = vi.hoisted(() => ({
   event: {} as Record<string, unknown>,
-  lookup: vi.fn(), rpc: vi.fn(), save: vi.fn(),
+  saved: vi.fn(), lookup: vi.fn(), rpc: vi.fn(), save: vi.fn(),
   retrieveSub: vi.fn(), retrieveCustomer: vi.fn(), createCustomer: vi.fn(), createSession: vi.fn(),
 }));
 vi.mock('@/lib/auth', () => ({ getUser: async () => ({ id: 'u', email: 'u@example.org' }) }));
 vi.mock('@/lib/billing-db', () => ({
   billingDb: () => ({
     rpc: m.rpc,
-    from: () => ({
-      select: () => ({ eq: () => ({ maybeSingle: m.lookup, single: m.lookup }) }),
+    from: (table: string) => ({
+      select: () => ({ eq: () => ({ maybeSingle: table === 'subscriptions' ? m.saved : m.lookup, single: m.lookup }) }),
       update: () => ({ eq: () => ({ is: () => ({ select: () => ({ single: m.save }) }) }) }),
     }),
   }),
@@ -33,6 +33,7 @@ const send = () => webhook(new NextRequest('https://example.org/api/webhooks/str
 beforeEach(() => {
   vi.resetAllMocks();
   m.event = { id: 'evt', type: 'customer.subscription.updated', data: { object: { id: 'sub' } } };
+  m.saved.mockResolvedValue({ data: null, error: null });
   m.lookup.mockResolvedValue({ data: { id: 'u' }, error: null });
   m.rpc.mockResolvedValue({ error: null });
   m.retrieveSub.mockResolvedValue({ id: 'sub', customer: 'cus', status: 'incomplete_expired', cancel_at_period_end: false, items: { data: [] } });
@@ -65,6 +66,18 @@ it('falls back to the link stored in Stripe and ignores customers of other produ
   expect(m.rpc.mock.calls[0][1].payload.user_id).toBe('linked');
   expect((await send()).status).toBe(200);
   expect(m.rpc).toHaveBeenCalledTimes(1);
+});
+
+it('ends a saved subscription whose customer was deleted in Stripe', async () => {
+  m.saved.mockResolvedValue({ data: { user_id: 'owner' }, error: null });
+  m.lookup.mockResolvedValue({ data: null, error: null });
+  m.retrieveSub.mockResolvedValue({ id: 'sub', customer: 'gone', status: 'canceled', cancel_at_period_end: false, items: { data: [] } });
+  expect((await send()).status).toBe(200);
+  const { payload } = m.rpc.mock.calls[0][1];
+  expect(payload).toMatchObject({ user_id: 'owner', status: 'canceled' });
+  expect(Date.parse(payload.synced_at)).toBeGreaterThan(0);
+  m.saved.mockResolvedValue({ data: null, error: { message: 'down' } });
+  expect((await send()).status).toBe(500);
 });
 
 it('does not open a checkout when the customer id could not be stored', async () => {

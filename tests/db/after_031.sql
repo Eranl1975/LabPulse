@@ -73,7 +73,7 @@ select dbtest.sync('b', 'cus_b', 'sub_b', 'active');
 select dbtest.check(dbtest.prof('b') = 'blocked_user/active/sub_b', 'billing does not unblock');
 select dbtest.sync('a', 'cus_a', 'sub_a', 'canceled');
 select dbtest.check(dbtest.prof('a') = 'admin/canceled/sub_a', 'billing does not demote an admin');
-select dbtest.sync('1', 'cus_1', 'sub_1', s) from unnest(array['incomplete', 'incomplete_expired', 'paused', 'past_due', 'unpaid']) s;
+select dbtest.sync('1', 'cus_1', 'sub_1', s) from unnest(array['incomplete', 'paused', 'past_due', 'unpaid']) s;
 select dbtest.check(dbtest.prof('1') = 'trial_user/unpaid/sub_1', 'every Stripe state is storable');
 select dbtest.sync('1', 'cus_1', 'sub_2', 'active');
 select dbtest.sync('1', 'cus_1', 'sub_1', 'canceled');
@@ -87,6 +87,19 @@ exception when raise_exception then
 end $$;
 select dbtest.check((select count(*) from public.subscriptions where user_id = '00000000-0000-0000-0000-000000000002') = 0,
   'a refused sync leaves no half-written subscription');
+
+-- Two events read from Stripe in one order and saved in the other
+create function dbtest.sync_at(st text, at timestamptz) returns void language sql as $$
+  select public.sync_subscription(jsonb_build_object('user_id', '00000000-0000-0000-0000-000000000002', 'synced_at', at,
+    'stripe_customer_id', 'cus_t', 'stripe_subscription_id', 'sub_t', 'status', st, 'cancel_at_period_end', false)) $$;
+select dbtest.sync_at('past_due', '2026-01-01 10:00:02Z');
+select dbtest.sync_at('active', '2026-01-01 10:00:01Z');
+select dbtest.check(dbtest.prof('2') = 'trial_user/past_due/sub_t', 'an older state does not replace a newer one');
+select dbtest.sync_at('active', '2026-01-01 10:00:03Z');
+select dbtest.check(dbtest.prof('2') = 'paid_user/active/sub_t', 'a newer state is saved');
+select dbtest.sync_at('incomplete_expired', '2026-01-01 10:00:04Z');
+select dbtest.sync_at('active', '2026-01-01 10:00:05Z');
+select dbtest.check(dbtest.prof('2') = 'trial_user/incomplete_expired/sub_t', 'an ended subscription stays ended');
 
 -- A second Stripe customer of the same user, and two paid subscriptions at once
 select dbtest.sync('1', 'cus_other', 'sub_9', 'active');
