@@ -1,14 +1,16 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import { checkRateLimit } from '@/lib/rate-limit';
+import { hasAppAccess, isLocked } from '@/lib/auth-shared';
+import type { UserRole } from '@/lib/database.types';
 
 const AUTH_ROUTES = new Set(['/login', '/register', '/forgot-password']);
 const PUBLIC_ROUTES = new Set(['/', '/login', '/register', '/forgot-password', '/reset-password']);
 
-// ── Profile cache (5-min TTL) to avoid DB query on every navigation ──
-interface CachedProfile { role: string; trial_ends_at: string | null; locked_until: string | null }
+// ── Profile cache (30 s TTL, so blocks and upgrades take effect quickly) to avoid DB query on every navigation ──
+interface CachedProfile { role: UserRole; trial_ends_at: string | null; locked_until: string | null }
 const profileCache = new Map<string, { data: CachedProfile; expiresAt: number }>();
-const PROFILE_CACHE_TTL = 5 * 60 * 1000;
+const PROFILE_CACHE_TTL = 30 * 1000;
 
 async function getCachedProfile(
   supabase: ReturnType<typeof createServerClient>,
@@ -27,6 +29,31 @@ async function getCachedProfile(
     profileCache.set(userId, { data, expiresAt: Date.now() + PROFILE_CACHE_TTL });
   }
   return data;
+}
+
+/** Access could not be decided: refuse, without a redirect that could loop. */
+function accessUnavailable() {
+  return new NextResponse('LabPulse could not verify your account right now. Please try again in a moment.', {
+    status: 503,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '30', 'Cache-Control': 'no-store' },
+  });
+}
+
+/**
+ * End the session, then show the reason on /login. Without ending it, /login
+ * would send the signed-in user straight back here in a redirect loop.
+ */
+async function endSession(
+  request: NextRequest,
+  supabase: ReturnType<typeof createServerClient>,
+  reason: 'blocked' | 'locked',
+) {
+  try { await supabase.auth.signOut({ scope: 'local' }); } catch { /* the cookies are removed below */ }
+  const redirect = NextResponse.redirect(new URL(`/login?error=${reason}`, request.url));
+  for (const { name } of request.cookies.getAll()) {
+    if (name.startsWith('sb-')) redirect.cookies.set(name, '', { path: '/', maxAge: 0 });
+  }
+  return redirect;
 }
 
 // ── Auth audit helper (best-effort) ──
@@ -83,7 +110,7 @@ export async function middleware(request: NextRequest) {
 
   // Guard: only create Supabase client if env vars are available
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
-    return response;
+    return PUBLIC_ROUTES.has(pathname) ? response : accessUnavailable();
   }
 
   const supabase = createServerClient(
@@ -109,21 +136,6 @@ export async function middleware(request: NextRequest) {
     // Refresh session (important — keeps JWT fresh)
     const { data: { user } } = await supabase.auth.getUser();
 
-    // ── Admin routes ──────────────────────────────────────────────────────────
-    if (pathname.startsWith('/admin')) {
-      if (!user) {
-        const url = request.nextUrl.clone();
-        url.pathname = '/login';
-        url.searchParams.set('redirect', pathname);
-        return NextResponse.redirect(url);
-      }
-      const profile = await getCachedProfile(supabase, user.id);
-      if (profile?.role !== 'admin') {
-        return NextResponse.redirect(new URL('/ask', request.url));
-      }
-      return response;
-    }
-
     // ── Public routes ─────────────────────────────────────────────────────────
     if (PUBLIC_ROUTES.has(pathname)) {
       // Authenticated users landing on auth pages → send to app
@@ -144,33 +156,28 @@ export async function middleware(request: NextRequest) {
     // Fetch profile with cache
     const profile = await getCachedProfile(supabase, user.id);
 
-    if (profile) {
-      if (profile.role === 'blocked_user') {
-        await logAuthEvent(supabase, user.id, 'auth_blocked', 'blocked_user');
-        return NextResponse.redirect(new URL('/login?error=blocked', request.url));
-      }
-      if (profile.locked_until && new Date(profile.locked_until) > new Date()) {
-        await logAuthEvent(supabase, user.id, 'auth_locked', 'account_locked');
-        return NextResponse.redirect(new URL('/login?error=locked', request.url));
-      }
-      if (
-        profile.role === 'trial_user' &&
-        profile.trial_ends_at &&
-        new Date(profile.trial_ends_at) < new Date() &&
-        !pathname.startsWith('/upgrade')
-      ) {
-        await logAuthEvent(supabase, user.id, 'auth_trial_expired', 'trial_expired');
-        return NextResponse.redirect(new URL('/upgrade?reason=trial_expired', request.url));
-      }
+    if (!profile) return accessUnavailable();
+
+    if (profile.role === 'blocked_user') {
+      await logAuthEvent(supabase, user.id, 'auth_blocked', 'blocked_user');
+      return endSession(request, supabase, 'blocked');
+    }
+    if (isLocked(profile)) {
+      await logAuthEvent(supabase, user.id, 'auth_locked', 'account_locked');
+      return endSession(request, supabase, 'locked');
+    }
+    if (pathname.startsWith('/admin') && profile.role !== 'admin') {
+      return NextResponse.redirect(new URL('/ask', request.url));
+    }
+    if (!pathname.startsWith('/upgrade') && !hasAppAccess(profile)) {
+      await logAuthEvent(supabase, user.id, 'auth_trial_expired', 'trial_expired');
+      return NextResponse.redirect(new URL('/upgrade?reason=trial_expired', request.url));
     }
 
     return response;
   } catch {
-    // Supabase unreachable — let public/auth pages through, block protected routes
-    if (PUBLIC_ROUTES.has(pathname) || pathname.startsWith('/api/')) {
-      return response;
-    }
-    return NextResponse.redirect(new URL('/login', request.url));
+    // Supabase unreachable: public pages still open, protected ones do not.
+    return PUBLIC_ROUTES.has(pathname) ? response : accessUnavailable();
   }
 }
 

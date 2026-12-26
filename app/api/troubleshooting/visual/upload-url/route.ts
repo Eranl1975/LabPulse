@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
-import { getUser, getProfile } from '@/lib/auth';
-import { hasAppAccess } from '@/lib/auth-shared';
+import { requireAccess } from '@/lib/access';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { isSameOriginRequest } from '@/lib/same-origin';
 import { getSupabaseServiceClient } from '@/lib/supabase';
@@ -32,13 +31,9 @@ export async function POST(req: NextRequest) {
   if (!isSameOriginRequest(req.headers, req.url)) {
     return NextResponse.json({ error: 'Cross-site request rejected.' }, { status: 403 });
   }
-  const user = await getUser();
-  if (!user) return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
-
-  const profile = await getProfile();
-  if (profile && !hasAppAccess(profile)) {
-    return NextResponse.json({ error: 'Access denied.' }, { status: 403 });
-  }
+  const access = await requireAccess();
+  if (access.denied) return access.denied;
+  const { user } = access;
 
   if (!checkRateLimit(`visual-upload:${user.id}`, 20, 60 * 60 * 1000)) {
     return NextResponse.json({ error: 'Too many uploads. Please wait before trying again.' }, { status: 429 });

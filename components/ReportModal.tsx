@@ -5,6 +5,7 @@ import type { ReportStatus } from '@/lib/types';
 import { updateReportStatus } from '@/lib/reportStore';
 
 interface Props {
+  userId: string;
   reportId: string;
   onClose: () => void;
   onSave: () => void;
@@ -19,13 +20,13 @@ const STATUS_OPTIONS: {
   { value: 'not_resolved', label: 'Unresolved', sub: 'Issue persists', color: '#dc2626', bg: '#fef2f2', border: '#fca5a5', icon: '✗' },
 ];
 
-export default function ReportModal({ reportId, onClose, onSave }: Props) {
+export default function ReportModal({ userId, reportId, onClose, onSave }: Props) {
   const [selected, setSelected] = useState<ReportStatus | null>(null);
   const [note,     setNote]     = useState('');
 
   function handleSave() {
     if (!selected) return;
-    updateReportStatus(reportId, selected, note.trim() || undefined);
+    updateReportStatus(userId, reportId, selected, note.trim() || undefined);
     onSave();
   }
 

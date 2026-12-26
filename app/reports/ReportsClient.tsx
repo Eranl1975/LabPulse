@@ -2,62 +2,15 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import type { LabReport, ReportStatus, AnalyticsSummary } from '@/lib/types';
-import { getReports, getAnalyticsSummary } from '@/lib/reportStore';
+import { getReports, getAnalyticsSummary, countUnownedReports, claimUnownedReports } from '@/lib/reportStore';
 import ReportModal from '@/components/ReportModal';
 import SavedReportViewer from '@/components/SavedReportViewer';
-import { buildQuickSummary, quickSummaryText } from '@/lib/quick-summary';
-
-/** Report fields are user text: escape before writing them into the export page. */
-function esc(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+import { reportHtml } from '@/lib/report-html';
 
 // ── PDF export ────────────────────────────────────────────────────────────────
 
 function exportPDF(report: LabReport) {
-  const STATUS_LABEL: Record<ReportStatus, string> = {
-    resolved: 'Resolved', partially: 'Partially Resolved',
-    not_resolved: 'Not Resolved', pending: 'Pending',
-  };
-  const html = `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<title>LabPulse — ${esc(report.technique)} — ${report.created_at.slice(0,10)}</title>
-<style>
-  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:680px;margin:40px auto;padding:0 24px;color:#0f172a}
-  h1{font-size:22px;color:#14b8a6;margin:0 0 4px}
-  .sub{color:#64748b;font-size:13px;margin:0 0 28px}
-  table{width:100%;border-collapse:collapse}
-  td{padding:9px 12px;border-bottom:1px solid #e2e8f0;font-size:14px;vertical-align:top}
-  td:first-child{font-weight:600;color:#64748b;width:160px}
-  td{overflow-wrap:anywhere}
-  h2{font-size:15px;margin:28px 0 8px;color:#0f172a}
-  pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px}
-  .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700}
-  .resolved{background:#dcfce7;color:#16a34a}
-  .partially{background:#ffedd5;color:#ea580c}
-  .not_resolved{background:#fee2e2;color:#dc2626}
-  .pending{background:#f1f5f9;color:#64748b}
-  .btn{margin-top:24px;padding:8px 20px;background:#0f172a;color:#fff;border:none;border-radius:6px;font-size:14px;cursor:pointer}
-  @media print{.btn{display:none}}
-</style></head><body>
-<h1>LabPulse Troubleshooting Report</h1>
-<p class="sub">Generated ${new Date().toLocaleString()}</p>
-<table>
-<tr><td>Date</td><td>${new Date(report.created_at).toLocaleString()}</td></tr>
-<tr><td>Technique</td><td>${esc(report.technique)}</td></tr>
-${report.vendor ? `<tr><td>Vendor</td><td>${esc(report.vendor)}</td></tr>` : ''}
-${report.model ? `<tr><td>Model</td><td>${esc(report.model)}</td></tr>` : ''}
-${report.issue_category ? `<tr><td>Issue Type</td><td>${esc(report.issue_category)}</td></tr>` : ''}
-<tr><td>Problem</td><td>${esc(report.symptom_description).replace(/\n/g,'<br>')}</td></tr>
-<tr><td>Confidence</td><td>${Math.round(report.confidence * 100)}%</td></tr>
-<tr><td>AI Assisted</td><td>${report.ai_assisted ? 'Yes (Claude)' : 'No (rule-based)'}</td></tr>
-<tr><td>Status</td><td><span class="badge ${report.status}">${STATUS_LABEL[report.status]}</span></td></tr>
-${report.resolution_note ? `<tr><td>Resolution Note</td><td>${esc(report.resolution_note).replace(/\n/g,'<br>')}</td></tr>` : ''}
-${report.resolved_at ? `<tr><td>Resolved At</td><td>${new Date(report.resolved_at).toLocaleString()}</td></tr>` : ''}
-</table>
-${report.answer ? `<h2>Quick Summary</h2><pre>${esc(quickSummaryText(buildQuickSummary(report.answer)))}</pre>` : ''}
-<button class="btn" onclick="window.print()">Print / Save as PDF</button>
-</body></html>`;
+  const html = reportHtml(report);
   const blob = new Blob([html], { type: 'text/html' });
   const url  = URL.createObjectURL(blob);
   const win  = window.open(url, '_blank');
@@ -242,7 +195,7 @@ function KpiCard({ label, value, sub, color = '#14b8a6' }: { label: string; valu
 
 // ── Main client component ──────────────────────────────────────────────────────
 
-export default function ReportsClient() {
+export default function ReportsClient({ userId }: { userId: string }) {
   const [reports,      setReports]      = useState<LabReport[]>([]);
   const [summary,      setSummary]      = useState<AnalyticsSummary | null>(null);
   const [filterTech,   setFilterTech]   = useState('');
@@ -250,11 +203,14 @@ export default function ReportsClient() {
   const [modalId,      setModalId]      = useState<string | null>(null);
   const [viewId,       setViewId]       = useState<string | null>(null);
 
+  const [unowned,      setUnowned]      = useState(0);
+
   const reload = useCallback(() => {
-    const r = getReports();
+    const r = getReports(userId);
+    setUnowned(countUnownedReports());
     setReports(r);
     setSummary(getAnalyticsSummary(r));
-  }, []);
+  }, [userId]);
 
   useEffect(() => { reload(); }, [reload]);
 
@@ -326,6 +282,29 @@ export default function ReportsClient() {
       <div className="lab-page-body">
         <div className="lab-container">
           <div style={{ maxWidth: '900px' }}>
+
+            {unowned > 0 && (
+              <div role="status" style={{
+                background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '12px',
+                padding: '0.875rem 1rem', marginBottom: '1.25rem',
+                fontSize: '0.875rem', lineHeight: 1.55, color: '#78350f',
+              }}>
+                {unowned} older {unowned === 1 ? 'report was' : 'reports were'} saved in this browser before
+                histories were separated by account. Move them into your account only if you are the
+                one who created them.{' '}
+                <button
+                  type="button"
+                  className="lab-btn lab-btn-secondary lab-btn-sm"
+                  onClick={() => {
+                    if (!window.confirm('Move these reports into your account? They will no longer be available to other accounts in this browser.')) return;
+                    if (!claimUnownedReports(userId)) window.alert('The reports could not be moved (browser storage is full or unavailable). Nothing was changed.');
+                    reload();
+                  }}
+                >
+                  These are mine: move them
+                </button>
+              </div>
+            )}
 
             {/* ── KPI cards ─────────────────────────────────────────────── */}
             {summary && (
@@ -593,12 +572,13 @@ export default function ReportsClient() {
 
       {viewId && (() => {
         const r = reports.find(x => x.id === viewId);
-        return r ? <SavedReportViewer report={r} onClose={() => { setViewId(null); reload(); }} /> : null;
+        return r ? <SavedReportViewer userId={userId} report={r} onClose={() => { setViewId(null); reload(); }} /> : null;
       })()}
 
       {/* Status update modal */}
       {modalId && (
         <ReportModal
+          userId={userId}
           reportId={modalId}
           onClose={() => setModalId(null)}
           onSave={() => { setModalId(null); reload(); }}

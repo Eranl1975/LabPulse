@@ -3,8 +3,7 @@ import { present }   from '@/agents/presentation/index';
 import { aiAnswerFallbackV2 } from '@/lib/ai-fallback';
 import { runTroubleshootingPipeline } from '@/lib/troubleshooting-pipeline';
 import { withDeadline } from '@/lib/visual-troubleshooting';
-import { getUser, getProfile } from '@/lib/auth';
-import { hasAppAccess } from '@/lib/auth-shared';
+import { requireAccess } from '@/lib/access';
 import { checkQueryRateLimit } from '@/lib/rate-limit';
 import { createLogger } from '@/lib/logger';
 import type { RankingQueryV2 } from '@/agents/ranking/types';
@@ -29,28 +28,12 @@ function optStr(val: unknown): string | null {
 
 export async function POST(req: NextRequest) {
   // Require authentication
-  const user = await getUser();
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized. Please log in to use LabPulse.' }, { status: 401 });
-  }
-
-  // Enforce subscription gating
-  const profile = await getProfile();
-  if (profile && !hasAppAccess(profile)) {
-    if (profile.role === 'blocked_user') {
-      return NextResponse.json({ error: 'Your account has been suspended.' }, { status: 403 });
-    }
-    if (profile.role === 'trial_user') {
-      return NextResponse.json(
-        { error: 'Your trial has expired. Please upgrade to continue.', upgrade_url: '/upgrade' },
-        { status: 403 },
-      );
-    }
-    return NextResponse.json({ error: 'Access denied.' }, { status: 403 });
-  }
+  const access = await requireAccess();
+  if (access.denied) return access.denied;
+  const { user, profile } = access;
 
   // Rate limit trial users
-  if (profile && profile.role === 'trial_user') {
+  if (profile.role === 'trial_user') {
     const allowed = checkQueryRateLimit(user.id, FREE_TIER_DAILY_LIMIT);
     if (!allowed) {
       return NextResponse.json(

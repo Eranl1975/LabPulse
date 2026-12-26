@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSupabaseServerClient } from '@/lib/supabase-server';
 import type { Profile } from '@/lib/database.types';
+import { isLocked } from '@/lib/auth-shared';
 
 type SupabaseClient = Awaited<ReturnType<typeof createSupabaseServerClient>>;
 
@@ -11,8 +12,9 @@ async function requireAdmin(): Promise<
   const supabase = await createSupabaseServerClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { error: 'Unauthorized', supabase: null, user: null };
-  const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single();
-  if (!profile || (profile as { role: string }).role !== 'admin') {
+  const { data: profile } = await supabase.from('profiles').select('role, locked_until').eq('id', user.id).single();
+  const admin = profile as { role: string; locked_until: string | null } | null;
+  if (!admin || admin.role !== 'admin' || isLocked(admin)) {
     return { error: 'Forbidden', supabase: null, user: null };
   }
   return { error: null, supabase, user };
@@ -45,7 +47,7 @@ export async function PATCH(request: NextRequest) {
   };
 
   const allowedRoles = ['admin', 'paid_user', 'trial_user', 'blocked_user'];
-  const allowedStatuses = ['none', 'trialing', 'active', 'past_due', 'canceled', 'unpaid'];
+  const allowedStatuses = ['none', 'trialing', 'active', 'past_due', 'canceled', 'unpaid', 'paused', 'incomplete', 'incomplete_expired'];
   const update: Record<string, unknown> = {};
 
   if (body.role !== undefined) {

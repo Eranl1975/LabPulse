@@ -14,7 +14,7 @@ import TroubleshootingReport from './TroubleshootingReport';
 import EmailTroubleshootingDialog from './EmailTroubleshootingDialog';
 import type { DisplayMode } from './ModeSwitcher';
 
-export default function SavedReportViewer({ report, onClose }: { report: LabReport; onClose: () => void }) {
+export default function SavedReportViewer({ userId, report, onClose }: { userId: string; report: LabReport; onClose: () => void }) {
   const answer = report.answer ?? null;
   const [format, setFormat] = useState<ResponseFormat>(report.response_format ?? DEFAULT_RESPONSE_FORMAT);
   const [mode, setMode] = useState<DisplayMode>('standard');
@@ -35,7 +35,7 @@ export default function SavedReportViewer({ report, onClose }: { report: LabRepo
 
   function changeFormat(f: ResponseFormat) {
     setFormat(f);
-    updateReportFormat(report.id, f);
+    updateReportFormat(userId, report.id, f);
   }
 
   const instrument = [report.technique, report.vendor, report.model].filter(Boolean).join(' · ');

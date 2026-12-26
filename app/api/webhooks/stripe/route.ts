@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { stripe } from '@/lib/stripe';
-import { createServerClient } from '@supabase/ssr';
+import { billingDb } from '@/lib/billing-db';
+import { createLogger } from '@/lib/logger';
 import type Stripe from 'stripe';
+
+const log = createLogger('api/webhooks/stripe');
 
 const RELEVANT_EVENTS = new Set([
   'checkout.session.completed',
@@ -25,53 +28,57 @@ export async function POST(request: NextRequest) {
 
   if (!RELEVANT_EVENTS.has(event.type)) return NextResponse.json({ received: true });
 
-  // Use service role key to bypass RLS in webhook handler
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    { cookies: { getAll: () => [], setAll: () => {} } }
-  );
-
-  if (event.type === 'checkout.session.completed') {
-    // Stripe v22: Stripe.Checkout.Session (not Stripe.CheckoutSession)
-    const session = event.data.object as Stripe.Checkout.Session;
-    if (session.mode === 'subscription' && session.subscription) {
-      const userId = session.metadata?.supabase_user_id
-        ?? (typeof session.customer === 'string'
-          ? ((await stripe.customers.retrieve(session.customer)) as Stripe.Customer).metadata?.supabase_user_id
-          : undefined);
-      if (userId && typeof session.subscription === 'string') {
-        const sub = await stripe.subscriptions.retrieve(session.subscription);
-        await upsertSubscription(supabase, userId, sub);
+  try {
+    let subscription: string | Stripe.Subscription | null;
+    switch (event.type) {
+      case 'checkout.session.completed':
+        subscription = event.data.object.subscription;
+        break;
+      case 'invoice.payment_failed':
+        subscription = event.data.object.parent?.subscription_details?.subscription ?? null;
+        break;
+      case 'customer.subscription.updated':
+      case 'customer.subscription.deleted':
+        subscription = event.data.object;
+        break;
+      default:
+        return NextResponse.json({ received: true });
+    }
+    if (subscription) {
+      // Fetch the latest state on retries and out-of-order deliveries.
+      const id = typeof subscription === 'string' ? subscription : subscription.id;
+      const sub = await stripe.subscriptions.retrieve(id);
+      const customerId = typeof sub.customer === 'string' ? sub.customer : sub.customer.id;
+      const db = billingDb();
+      const { data, error } = await db.from('profiles').select('id')
+        .eq('stripe_customer_id', customerId).maybeSingle();
+      if (error) throw error;
+      // Older checkouts never stored the customer on the profile; Stripe holds the link.
+      const userId = data?.id ?? await userIdFromCustomer(customerId);
+      if (!userId) {
+        log.warn('unmatched-customer', 'subscription event for a customer without a LabPulse user', { event: event.id });
+        return NextResponse.json({ received: true });
       }
+      await upsertSubscription(db, userId, sub);
     }
+    return NextResponse.json({ received: true });
+  } catch (err) {
+    // A non-2xx answer makes Stripe deliver the event again.
+    log.error('sync', (err as { message?: string } | null)?.message ?? 'unknown', { event: event.id });
+    return NextResponse.json({ error: 'Subscription sync failed' }, { status: 500 });
   }
+}
 
-  if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
-    const sub      = event.data.object as Stripe.Subscription;
-    const customer = (await stripe.customers.retrieve(sub.customer as string)) as Stripe.Customer;
-    const userId   = customer.metadata?.supabase_user_id;
-    if (userId) await upsertSubscription(supabase, userId, sub);
-  }
-
-  if (event.type === 'invoice.payment_failed') {
-    const invoice = event.data.object as Stripe.Invoice;
-    if (typeof invoice.customer === 'string') {
-      const customer = (await stripe.customers.retrieve(invoice.customer)) as Stripe.Customer;
-      const userId   = customer.metadata?.supabase_user_id;
-      if (userId) await supabase.from('profiles').update({ subscription_status: 'past_due' }).eq('id', userId);
-    }
-  }
-
-  return NextResponse.json({ received: true });
+async function userIdFromCustomer(customerId: string): Promise<string | null> {
+  const customer = await stripe.customers.retrieve(customerId);
+  return customer.deleted ? null : customer.metadata?.supabase_user_id ?? null;
 }
 
 async function upsertSubscription(
-  supabase: ReturnType<typeof createServerClient>,
+  supabase: ReturnType<typeof billingDb>,
   userId: string,
   sub: Stripe.Subscription
 ) {
-  const isActive  = sub.status === 'active' || sub.status === 'trialing';
   const firstItem = sub.items.data[0];
   const priceId   = firstItem?.price?.id ?? null;
   // In Stripe v22, current_period_start/end are on the subscription item, not the subscription
@@ -82,22 +89,16 @@ async function upsertSubscription(
     ? new Date(firstItem.current_period_end * 1000).toISOString()
     : null;
 
-  await supabase.from('subscriptions').upsert({
+  const payload = {
     user_id: userId,
     stripe_subscription_id: sub.id,
-    stripe_customer_id: sub.customer as string,
+    stripe_customer_id: typeof sub.customer === 'string' ? sub.customer : sub.customer.id,
     stripe_price_id: priceId,
     status: sub.status,
     current_period_start: start,
     current_period_end: end,
     cancel_at_period_end: sub.cancel_at_period_end,
-    updated_at: new Date().toISOString(),
-  }, { onConflict: 'stripe_subscription_id' });
-
-  await supabase.from('profiles').update({
-    stripe_subscription_id: sub.id,
-    subscription_status: sub.status,
-    subscription_period_end: end,
-    role: isActive ? 'paid_user' : 'trial_user',
-  }).eq('id', userId);
+  };
+  const { error } = await supabase.rpc('sync_subscription', { payload });
+  if (error) throw error;
 }

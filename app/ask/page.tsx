@@ -74,7 +74,7 @@ export default async function AskPage() {
       <div className="lab-page-body">
         <div className="lab-container">
           <div style={{ maxWidth: '820px' }}>
-            <QueryForm />
+            <QueryForm userId={user.id} />
           </div>
         </div>
       </div>
