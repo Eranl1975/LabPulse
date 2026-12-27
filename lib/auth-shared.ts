@@ -1,11 +1,11 @@
 import type { UserRole, Profile } from './database.types';
 
-export function isTrialActive(profile: Profile): boolean {
+export function isTrialActive(profile: Pick<Profile, 'trial_ends_at'>): boolean {
   if (!profile.trial_ends_at) return false;
   return new Date(profile.trial_ends_at) > new Date();
 }
 
-export function hasAppAccess(profile: Profile): boolean {
+export function hasAppAccess(profile: Pick<Profile, 'role' | 'trial_ends_at'>): boolean {
   if (profile.role === 'blocked_user') return false;
   if (profile.role === 'admin' || profile.role === 'paid_user') return true;
   if (profile.role === 'trial_user') return isTrialActive(profile);

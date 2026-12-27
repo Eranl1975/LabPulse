@@ -90,6 +90,7 @@ describe('runAcquisitionPipeline', () => {
       persistence,
     );
     expect(stats.errors).toHaveLength(0);
+    expect(stats.items_skipped_weak_source).toBe(1);
     expect(stats.sources_checked).toBe(2);
   });
 });

@@ -1,28 +1,28 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
-import { Syne, DM_Sans, JetBrains_Mono } from 'next/font/google';
+import localFont from 'next/font/local';
 import './globals.css';
 import NavBar from '@/components/NavBar';
 import AuthRedirect from '@/components/AuthRedirect';
 
-const syne = Syne({
-  subsets: ['latin'],
+const syne = localFont({
+  src: './fonts/Syne-Variable.woff2',
   variable: '--font-syne',
-  weight: ['400', '500', '600', '700', '800'],
+  weight: '400 800',
   display: 'swap',
 });
 
-const dmSans = DM_Sans({
-  subsets: ['latin'],
+const dmSans = localFont({
+  src: './fonts/DMSans-Variable.woff2',
   variable: '--font-dm-sans',
-  weight: ['300', '400', '500', '600'],
+  weight: '300 600',
   display: 'swap',
 });
 
-const jetbrains = JetBrains_Mono({
-  subsets: ['latin'],
+const jetbrains = localFont({
+  src: './fonts/JetBrainsMono-Variable.woff2',
   variable: '--font-jetbrains',
-  weight: ['400', '500'],
+  weight: '400 500',
   display: 'swap',
 });
 
