@@ -10,7 +10,9 @@ export async function GET() {
   let dbStatus = 'unconfigured';
   if (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/`, {
+      // The /rest/v1/ root only accepts the service_role key, so probe the Auth
+      // health endpoint, which answers any valid project key.
+      const res = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/auth/v1/health`, {
         headers: { apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY },
         signal: AbortSignal.timeout(3000),
       });

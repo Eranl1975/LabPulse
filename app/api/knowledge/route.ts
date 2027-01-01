@@ -1,15 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { readItems, writeItems } from '@/lib/store';
-import { getUser } from '@/lib/auth';
+import { requireAccess } from '@/lib/access';
 import { requireAdmin } from '@/lib/require-admin';
 import type { KnowledgeItem } from '@/lib/types';
 
 // GET /api/knowledge — list all items (requires authentication)
 export async function GET() {
-  const user = await getUser();
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized. Please log in.' }, { status: 401 });
-  }
+  const access = await requireAccess();
+  if (access.denied) return access.denied;
   const items = readItems();
   return NextResponse.json(items);
 }

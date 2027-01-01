@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getUser } from '@/lib/auth';
+import { requireAccess } from '@/lib/access';
 import { findCleaningProcedure } from '@/lib/cleaning-store';
 import { generateCleaningProcedure } from '@/lib/ai-cleaning';
 import type { Technique } from '@/lib/types';
@@ -16,13 +16,8 @@ export const maxDuration = 120;
 
 export async function POST(req: NextRequest) {
   // Require authentication (same pattern as /api/query)
-  const user = await getUser();
-  if (!user) {
-    return NextResponse.json(
-      { error: 'Unauthorized. Please log in to use LabPulse.' },
-      { status: 401 },
-    );
-  }
+  const access = await requireAccess();
+  if (access.denied) return access.denied;
 
   let body: Record<string, unknown>;
   try {

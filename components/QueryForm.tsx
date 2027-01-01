@@ -7,6 +7,7 @@ import { addReport, snapshotAnswer, updateReportFormat } from '@/lib/reportStore
 import { exportAsText, exportAsCSV } from '@/lib/export';
 import ReportModal from './ReportModal';
 import type { DisplayMode } from './ModeSwitcher';
+import { contextForTechnique, switchTechnique } from '@/lib/query-context';
 import TroubleshootingReport from './TroubleshootingReport';
 import { useResponseFormatPreference } from './ResponseFormat';
 import type { ResponseFormat } from '@/lib/quick-summary';
@@ -159,11 +160,13 @@ function WizardStepper({ current }: { current: 1 | 2 | 3 }) {
 
 // ── Main orchestrator ────────────────────────────────────────────────────────
 
-export default function QueryForm() {
+export default function QueryForm({ userId }: { userId: string }) {
   const [step, setStep]       = useState<1 | 2 | 3>(1);
   const [step1, setStep1]     = useState<Step1Data>(INITIAL_STEP1);
   const [step2, setStep2]     = useState<Step2Data>(INITIAL_STEP2);
   const [step3, setStep3]     = useState<Step3Data>(INITIAL_STEP3);
+  // Technique the context in steps 2 and 3 was entered for.
+  const [contextTechnique, setContextTechnique] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult]   = useState<ApiResult | null>(null);
   const [error, setError]     = useState<string | null>(null);
@@ -185,11 +188,11 @@ export default function QueryForm() {
 
   // Keyboard shortcuts: Ctrl+Enter = submit, Ctrl+1-4 = switch mode
   const handleExportText = useCallback(() => {
-    if (result) exportAsText(result.ranked_answer, result.modes, step1.technique);
-  }, [result, step1.technique]);
+    if (result) exportAsText(result.ranked_answer, result.modes, resultContext?.technique || step1.technique);
+  }, [result, resultContext, step1.technique]);
   const handleExportCSV = useCallback(() => {
-    if (result) exportAsCSV(result.ranked_answer, step1.technique);
-  }, [result, step1.technique]);
+    if (result) exportAsCSV(result.ranked_answer, resultContext?.technique || step1.technique);
+  }, [result, resultContext, step1.technique]);
   const handlePrintTS = useCallback(() => { window.print(); }, []);
 
   useEffect(() => {
@@ -234,6 +237,17 @@ export default function QueryForm() {
     }
   }, []);
 
+  /** Leaving step 1 with another technique drops the previous method's context. */
+  function startContext() {
+    const technique = step1.technique.trim();
+    if (contextTechnique && contextTechnique !== technique) {
+      setStep2(prev => switchTechnique(prev, INITIAL_STEP2, technique));
+      setStep3(INITIAL_STEP3);
+    }
+    setContextTechnique(technique);
+    setStep(2);
+  }
+
   function openVisual() {
     // Prefill from whatever the user already picked in the wizard.
     setVisualInitial({ technique: step1.technique, vendor: step1.vendor, model: step1.model });
@@ -242,7 +256,7 @@ export default function QueryForm() {
 
   function changeFormat(f: ResponseFormat) {
     setFormat(f);
-    if (pendingReportId) updateReportFormat(pendingReportId, f);
+    if (pendingReportId) updateReportFormat(userId, pendingReportId, f);
   }
 
   function handleVisualResult(data: VisualApiResult, ctx: VisualInstrument & { description: string }) {
@@ -255,7 +269,7 @@ export default function QueryForm() {
     setResultContext({ technique: ctx.technique, vendor: ctx.vendor, model: ctx.model, issueCategory: '' });
 
     const reportId = crypto.randomUUID();
-    addReport({
+    addReport(userId, {
       id: reportId,
       created_at: new Date().toISOString(),
       technique: ctx.technique,
@@ -296,6 +310,9 @@ export default function QueryForm() {
     const already_checked = step3.alreadyChecked
       .split('\n').map(s => s.trim()).filter(Boolean);
 
+    // Same schema as the review step: never send a field the user cannot see.
+    const context = contextForTechnique(step2, step1.technique.trim());
+
     try {
       const res = await fetch('/api/query', {
         method: 'POST',
@@ -307,37 +324,37 @@ export default function QueryForm() {
           issue_category:     step1.issueCategory           || null,
           urgency:            step1.urgency                 || null,
           symptom_description,
-          method_conditions:  step2.methodConditions.trim() || null,
+          method_conditions:  context.methodConditions.trim() || null,
           already_checked,
           // Extended context (V2)
-          analyte:            step2.analyte.trim()           || null,
-          sample_matrix:      step2.sampleMatrix.trim()      || null,
-          column:             step2.column.trim()            || null,
-          mobile_phase:       step2.mobilephase.trim()       || null,
-          flow_rate:          step2.flowRate.trim()           || null,
-          injection_volume:   step2.injectionVolume.trim()   || null,
-          gradient:           step2.gradient.trim()           || null,
-          retention_time:     step2.retentionTime.trim()     || null,
-          ionization_mode:    step2.ionizationMode.trim()    || null,
-          source_params:      step2.sourceParams.trim()      || null,
-          acquisition_mode:   step2.acquisitionMode.trim()   || null,
-          recent_maintenance: step2.recentMaint.trim()       || null,
-          qc_results:         step2.qcResults.trim()         || null,
-          expected_result:    step2.expectedResult.trim()    || null,
+          analyte:            context.analyte.trim()           || null,
+          sample_matrix:      context.sampleMatrix.trim()      || null,
+          column:             context.column.trim()            || null,
+          mobile_phase:       context.mobilephase.trim()       || null,
+          flow_rate:          context.flowRate.trim()           || null,
+          injection_volume:   context.injectionVolume.trim()   || null,
+          gradient:           context.gradient.trim()           || null,
+          retention_time:     context.retentionTime.trim()     || null,
+          ionization_mode:    context.ionizationMode.trim()    || null,
+          source_params:      context.sourceParams.trim()      || null,
+          acquisition_mode:   context.acquisitionMode.trim()   || null,
+          recent_maintenance: context.recentMaint.trim()       || null,
+          qc_results:         context.qcResults.trim()         || null,
+          expected_result:    context.expectedResult.trim()    || null,
           // V5 fields
-          sst_plates:             step2.sst_plates.trim()       ? Number(step2.sst_plates) : null,
-          sst_tailing_factor:     step2.sst_tailing_factor.trim() ? Number(step2.sst_tailing_factor) : null,
-          sst_resolution:         step2.sst_resolution.trim()   ? Number(step2.sst_resolution) : null,
-          sst_rsd_percent:        step2.sst_rsd_percent.trim()  ? Number(step2.sst_rsd_percent) : null,
-          sample_matrix_type:     step2.sample_matrix_type      || null,
-          is_method_transfer:     step2.is_method_transfer,
-          source_instrument:      step2.source_instrument.trim() || null,
-          source_vendor:          step2.source_vendor.trim()     || null,
-          source_model:           step2.source_model.trim()      || null,
-          column_injection_count: step2.column_injection_count.trim() ? Number(step2.column_injection_count) : null,
+          sst_plates:             context.sst_plates.trim()       ? Number(context.sst_plates) : null,
+          sst_tailing_factor:     context.sst_tailing_factor.trim() ? Number(context.sst_tailing_factor) : null,
+          sst_resolution:         context.sst_resolution.trim()   ? Number(context.sst_resolution) : null,
+          sst_rsd_percent:        context.sst_rsd_percent.trim()  ? Number(context.sst_rsd_percent) : null,
+          sample_matrix_type:     context.sample_matrix_type      || null,
+          is_method_transfer:     context.is_method_transfer,
+          source_instrument:      context.source_instrument.trim() || null,
+          source_vendor:          context.source_vendor.trim()     || null,
+          source_model:           context.source_model.trim()      || null,
+          column_injection_count: context.column_injection_count.trim() ? Number(context.column_injection_count) : null,
           // V6: dynamic technique-specific context
           extra_context: Object.fromEntries(
-            Object.entries(step2.extraContext ?? {}).filter(([, v]) => v.trim()),
+            Object.entries(context.extraContext ?? {}).filter(([, v]) => v.trim()),
           ),
         }),
       });
@@ -373,7 +390,7 @@ export default function QueryForm() {
         answer: saved ? snapshotAnswer(saved) : null,
         response_format: preferredFormat,
       };
-      addReport(report);
+      addReport(userId, report);
       setPendingReportId(reportId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed.');
@@ -403,7 +420,7 @@ export default function QueryForm() {
           <QueryFormStep1
             data={step1}
             onChange={setStep1}
-            onNext={() => setStep(2)}
+            onNext={startContext}
           />
         )}
 
@@ -458,6 +475,7 @@ export default function QueryForm() {
       {/* ── Results ───────────────────────────────────────────────────── */}
       {showModal && pendingReportId && (
         <ReportModal
+          userId={userId}
           reportId={pendingReportId}
           onClose={() => setShowModal(false)}
           onSave={() => setShowModal(false)}

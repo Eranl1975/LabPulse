@@ -1,17 +1,61 @@
 import type { LabReport, ReportStatus, AnalyticsSummary, RankedAnswerV2 } from './types';
 
-const KEY = 'LABPULSE_REPORTS';
+/** One browser can serve several accounts, so each account has its own history. */
+const LEGACY_KEY = 'LABPULSE_REPORTS';
+const keyFor = (userId: string) => `${LEGACY_KEY}:${userId}`;
 
 /** Reports that keep their full analysis; older ones keep their metadata only. */
 export const MAX_SAVED_ANALYSES = 30;
 
-export function getReports(): LabReport[] {
+function read(key: string): LabReport[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(KEY);
-    return raw ? (JSON.parse(raw) as LabReport[]) : [];
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(parsed) ? (parsed as LabReport[]) : [];
   } catch {
     return [];
+  }
+}
+
+export function getReports(userId: string): LabReport[] {
+  return userId ? read(keyFor(userId)) : [];
+}
+
+/**
+ * Reports saved before histories were separated carry no owner. They are never
+ * shown or assigned automatically; the user moves them into their account.
+ */
+export function countUnownedReports(): number {
+  return read(LEGACY_KEY).length;
+}
+
+/**
+ * Move the unowned reports into this account. Everything is saved as it is or
+ * nothing changes: unlike saveReports, this never drops an analysis to make room.
+ */
+export function claimUnownedReports(userId: string): boolean {
+  const unowned = read(LEGACY_KEY);
+  if (!userId || unowned.length === 0) return false;
+  const own = getReports(userId);
+  const known = new Set(own.map(r => r.id));
+  const merged = [...own, ...unowned.filter(r => !known.has(r.id))]
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  try {
+    localStorage.setItem(keyFor(userId), JSON.stringify(merged));
+  } catch {
+    return false;
+  }
+  localStorage.removeItem(LEGACY_KEY);
+  return true;
+}
+
+/** Delete the unowned reports for good. They exist only in this browser. */
+export function deleteUnownedReports(): boolean {
+  try {
+    localStorage.removeItem(LEGACY_KEY);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -20,12 +64,12 @@ export function getReports(): LabReport[] {
  * when storage is full they are dropped from the oldest reports first; the
  * reports themselves (status, notes, confidence) are always kept.
  */
-export function saveReports(reports: LabReport[]): boolean {
-  if (typeof window === 'undefined') return false;
+export function saveReports(userId: string, reports: LabReport[]): boolean {
+  if (typeof window === 'undefined' || !userId) return false;
   let list = reports;
   for (;;) {
     try {
-      localStorage.setItem(KEY, JSON.stringify(list));
+      localStorage.setItem(keyFor(userId), JSON.stringify(list));
       return true;
     } catch {
       const last = list.map(r => !!r.answer).lastIndexOf(true);
@@ -51,23 +95,23 @@ export function snapshotAnswer(answer: RankedAnswerV2): RankedAnswerV2 {
   };
 }
 
-export function addReport(report: LabReport): void {
-  const reports = getReports();
+export function addReport(userId: string, report: LabReport): void {
+  const reports = getReports(userId);
   reports.unshift(report);
-  saveReports(reports.map((r, i) => (i >= MAX_SAVED_ANALYSES && r.answer ? { ...r, answer: null } : r)));
+  saveReports(userId, reports.map((r, i) => (i >= MAX_SAVED_ANALYSES && r.answer ? { ...r, answer: null } : r)));
 }
 
 /** Remember which view a report was last shown in. */
-export function updateReportFormat(id: string, format: 'summary' | 'detailed'): void {
-  const reports = getReports();
+export function updateReportFormat(userId: string, id: string, format: 'summary' | 'detailed'): void {
+  const reports = getReports(userId);
   const idx = reports.findIndex(r => r.id === id);
   if (idx === -1 || reports[idx].response_format === format) return;
   reports[idx] = { ...reports[idx], response_format: format };
-  saveReports(reports);
+  saveReports(userId, reports);
 }
 
-export function updateReportStatus(id: string, status: ReportStatus, note?: string): void {
-  const reports = getReports();
+export function updateReportStatus(userId: string, id: string, status: ReportStatus, note?: string): void {
+  const reports = getReports(userId);
   const idx = reports.findIndex(r => r.id === id);
   if (idx === -1) return;
   reports[idx] = {
@@ -76,7 +120,7 @@ export function updateReportStatus(id: string, status: ReportStatus, note?: stri
     resolution_note: note ?? null,
     resolved_at: status !== 'pending' ? new Date().toISOString() : null,
   };
-  saveReports(reports);
+  saveReports(userId, reports);
 }
 
 export function getAnalyticsSummary(reports: LabReport[]): AnalyticsSummary {

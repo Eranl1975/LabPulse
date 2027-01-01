@@ -8,8 +8,7 @@ import { isSameOriginRequest } from '@/lib/same-origin';
 import { loadSeedDocuments } from '@/lib/document-seed';
 import { loadDocumentLibrary } from '@/lib/document-library';
 import { findCleaningProcedure } from '@/lib/cleaning-store';
-import { getUser, getProfile } from '@/lib/auth';
-import { hasAppAccess } from '@/lib/auth-shared';
+import { requireAccess } from '@/lib/access';
 import { checkQueryRateLimit, checkRateLimit } from '@/lib/rate-limit';
 import { createLogger } from '@/lib/logger';
 
@@ -29,24 +28,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Cross-site request rejected.' }, { status: 403 });
   }
 
-  const user = await getUser();
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized. Please log in to use LabPulse.' }, { status: 401 });
-  }
-
-  const profile = await getProfile();
-  if (profile && !hasAppAccess(profile)) {
-    if (profile.role === 'blocked_user') {
-      return NextResponse.json({ error: 'Your account has been suspended.' }, { status: 403 });
-    }
-    if (profile.role === 'trial_user') {
-      return NextResponse.json(
-        { error: 'Your trial has expired. Please upgrade to continue.', upgrade_url: '/upgrade' },
-        { status: 403 },
-      );
-    }
-    return NextResponse.json({ error: 'Access denied.' }, { status: 403 });
-  }
+  const access = await requireAccess();
+  if (access.denied) return access.denied;
+  const { user, profile } = access;
 
   // The limiter falls back to a per-instance in-memory map (no check_rate_limit
   // RPC in production), so this route is limited for every role, not only trials.
@@ -56,7 +40,7 @@ export async function POST(req: NextRequest) {
       { status: 429, headers: { 'Retry-After': '3600' } },
     );
   }
-  if (profile && profile.role === 'trial_user' && !checkQueryRateLimit(user.id, FREE_TIER_DAILY_LIMIT)) {
+  if (profile.role === 'trial_user' && !checkQueryRateLimit(user.id, FREE_TIER_DAILY_LIMIT)) {
     return NextResponse.json(
       { error: `Daily query limit (${FREE_TIER_DAILY_LIMIT}) reached. Upgrade for unlimited queries.`, upgrade_url: '/upgrade' },
       { status: 429, headers: { 'Retry-After': '86400' } },

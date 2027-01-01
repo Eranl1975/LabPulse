@@ -6,6 +6,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   addReport, getReports, saveReports, snapshotAnswer, updateReportFormat, updateReportStatus, MAX_SAVED_ANALYSES,
+  claimUnownedReports, countUnownedReports, deleteUnownedReports,
 } from '@/lib/reportStore';
 import { buildQuickSummary } from '@/lib/quick-summary';
 import { runTroubleshootingPipeline } from '@/lib/troubleshooting-pipeline';
@@ -52,23 +53,23 @@ async function sampleAnswer(): Promise<RankedAnswerV2> {
 describe('report history', () => {
   it('stores the analysis with the report, so both formats reopen from the same report id', async () => {
     const answer = await sampleAnswer();
-    addReport(base('r1', { answer: snapshotAnswer(answer), response_format: 'summary' }));
-    const saved = getReports()[0];
+    addReport('u1', base('r1', { answer: snapshotAnswer(answer), response_format: 'summary' }));
+    const saved = getReports('u1')[0];
     expect(saved.id).toBe('r1');
     expect(saved.response_format).toBe('summary');
     expect(buildQuickSummary(saved.answer!)).toEqual(buildQuickSummary(answer));
 
-    updateReportFormat('r1', 'detailed');
-    expect(getReports()[0].response_format).toBe('detailed');
-    expect(getReports()[0].answer).toBeTruthy();
+    updateReportFormat('u1', 'r1', 'detailed');
+    expect(getReports('u1')[0].response_format).toBe('detailed');
+    expect(getReports('u1')[0].answer).toBeTruthy();
   });
 
   it('still loads reports saved before v8.1 (no analysis, no format)', () => {
-    store.setItem('LABPULSE_REPORTS', JSON.stringify([base('old')]));
-    const [old] = getReports();
+    store.setItem('LABPULSE_REPORTS:u1', JSON.stringify([base('old')]));
+    const [old] = getReports('u1');
     expect(old.answer).toBeUndefined();
-    updateReportStatus('old', 'resolved', 'fixed');
-    expect(getReports()[0]).toMatchObject({ id: 'old', status: 'resolved', resolution_note: 'fixed' });
+    updateReportStatus('u1', 'old', 'resolved', 'fixed');
+    expect(getReports('u1')[0]).toMatchObject({ id: 'old', status: 'resolved', resolution_note: 'fixed' });
   });
 
   it('drops image thumbnails from the stored analysis but keeps the findings', async () => {
@@ -90,8 +91,8 @@ describe('report history', () => {
 
   it(`keeps the analysis for the newest ${MAX_SAVED_ANALYSES} reports only`, async () => {
     const answer = snapshotAnswer(await sampleAnswer());
-    for (let i = 0; i < MAX_SAVED_ANALYSES + 3; i++) addReport(base(`r${i}`, { answer }));
-    const reports = getReports();
+    for (let i = 0; i < MAX_SAVED_ANALYSES + 3; i++) addReport('u1', base(`r${i}`, { answer }));
+    const reports = getReports('u1');
     expect(reports).toHaveLength(MAX_SAVED_ANALYSES + 3);
     expect(reports.filter(r => r.answer).length).toBe(MAX_SAVED_ANALYSES);
     expect(reports[0].answer).toBeTruthy();
@@ -103,14 +104,72 @@ describe('report history', () => {
     const size = JSON.stringify(answer).length;
     const reports = [0, 1, 2, 3].map(i => base(`r${i}`, { answer }));
     store.quota = size * 2.5; // room for two analyses
-    expect(saveReports(reports)).toBe(true);
-    const saved = getReports();
+    expect(saveReports('u1', reports)).toBe(true);
+    const saved = getReports('u1');
     expect(saved.map(r => r.id)).toEqual(['r0', 'r1', 'r2', 'r3']);
     expect(saved.map(r => !!r.answer)).toEqual([true, true, false, false]);
   });
 
   it('never throws when nothing fits', () => {
     store.quota = 10;
-    expect(() => addReport(base('x'))).not.toThrow();
+    expect(() => addReport('u1', base('x'))).not.toThrow();
+  });
+});
+
+describe('separation between accounts in one browser', () => {
+  it('never shows or changes the reports of another account', () => {
+    addReport('alice', base('a1'));
+    addReport('bob', base('b1'));
+    updateReportStatus('bob', 'a1', 'resolved');
+    updateReportFormat('bob', 'a1', 'summary');
+    expect(getReports('bob').map(r => r.id)).toEqual(['b1']);
+    expect(getReports('alice')).toEqual([base('a1')]);
+    expect(getReports('')).toEqual([]);
+  });
+
+  it('keeps older ownerless reports aside until the user claims them, then moves them once', () => {
+    store.setItem('LABPULSE_REPORTS', JSON.stringify([base('old')]));
+    addReport('alice', base('a1', { created_at: '2026-11-01T10:00:00Z' }));
+    expect(getReports('alice').map(r => r.id)).toEqual(['a1']);
+    expect(countUnownedReports()).toBe(1);
+
+    expect(claimUnownedReports('alice')).toBe(true);
+    expect(getReports('alice').map(r => r.id)).toEqual(['a1', 'old']);
+    expect(countUnownedReports()).toBe(0);
+    expect(claimUnownedReports('bob')).toBe(false);
+    expect(getReports('bob')).toEqual([]);
+  });
+
+  it('does not lose ownerless reports when the move cannot be saved', () => {
+    store.setItem('LABPULSE_REPORTS', JSON.stringify([base('old')]));
+    store.quota = 10;
+    expect(claimUnownedReports('alice')).toBe(false);
+    expect(countUnownedReports()).toBe(1);
+  });
+
+  it('deletes only the ownerless reports, never those of an account', () => {
+    store.setItem('LABPULSE_REPORTS', JSON.stringify([base('old')]));
+    addReport('alice', base('a1'));
+    addReport('bob', base('b1'));
+    expect(deleteUnownedReports()).toBe(true);
+    expect(countUnownedReports()).toBe(0);
+    expect(getReports('alice').map(r => r.id)).toEqual(['a1']);
+    expect(getReports('bob').map(r => r.id)).toEqual(['b1']);
+  });
+
+  it('says so when the ownerless reports could not be deleted', () => {
+    store.setItem('LABPULSE_REPORTS', JSON.stringify([base('old')]));
+    store.removeItem = () => { throw new DOMException('denied', 'SecurityError'); };
+    expect(deleteUnownedReports()).toBe(false);
+    expect(countUnownedReports()).toBe(1);
+  });
+
+  it('never drops an analysis to make room for the move', () => {
+    const big = { ...base('old'), answer: { text: 'x'.repeat(5000) } as unknown as RankedAnswerV2 };
+    store.setItem('LABPULSE_REPORTS', JSON.stringify([big]));
+    store.quota = 3000;
+    expect(claimUnownedReports('alice')).toBe(false);
+    expect(getReports('alice')).toEqual([]);
+    expect(JSON.parse(store.getItem('LABPULSE_REPORTS')!)).toEqual([big]);
   });
 });

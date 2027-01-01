@@ -10,7 +10,7 @@
 // to the curated list and free text.
 
 import { NextRequest, NextResponse } from 'next/server';
-import { getUser } from '@/lib/auth';
+import { requireAccess } from '@/lib/access';
 import { getSupabaseServiceClient } from '@/lib/supabase';
 import { COLUMN_FAMILIES, type ColumnFamily } from '@/lib/column-catalog';
 
@@ -35,10 +35,8 @@ function sanitiseTerm(term: string): string {
 }
 
 export async function GET(req: NextRequest) {
-  const user = await getUser();
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized. Please log in.' }, { status: 401 });
-  }
+  const access = await requireAccess();
+  if (access.denied) return access.denied;
 
   const params = new URL(req.url).searchParams;
   const family = params.get('family');

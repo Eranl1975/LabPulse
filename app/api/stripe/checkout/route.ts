@@ -15,16 +15,20 @@ export async function POST(request: NextRequest) {
   const origin = process.env.NEXT_PUBLIC_SITE_URL
     ?? `${request.nextUrl.protocol}//${request.nextUrl.host}`;
 
-  let customerId = profile?.stripe_customer_id ?? undefined;
+  const savedId = profile.stripe_customer_id as string | null;
+  let customerId = savedId ?? undefined;
+  // A customer deleted in Stripe cannot buy again; replace it with a new one.
+  if (customerId && (await stripe.customers.retrieve(customerId)).deleted) customerId = undefined;
   if (!customerId) {
     const customer = await stripe.customers.create({
       email: profile?.email ?? user.email ?? undefined,
       metadata: { supabase_user_id: user.id },
-    }, { idempotencyKey: `customer-${user.id}` });
+    }, { idempotencyKey: savedId ? `customer-${user.id}-after-${savedId}` : `customer-${user.id}` });
     customerId = customer.id;
-    const { error: saveError } = await supabase.from('profiles')
-      .update({ stripe_customer_id: customerId }).eq('id', user.id)
-      .is('stripe_customer_id', null).select('id').single();
+    const update = supabase.from('profiles').update({ stripe_customer_id: customerId }).eq('id', user.id);
+    const { error: saveError } = await (savedId
+      ? update.eq('stripe_customer_id', savedId)
+      : update.is('stripe_customer_id', null)).select('id').single();
     if (saveError) return NextResponse.json({ error: 'Customer sync failed' }, { status: 503 });
   }
 

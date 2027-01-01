@@ -1,33 +1,42 @@
-# Access and billing rollout
+# Access and billing rollout (migration 032)
 
-Apply database migrations before deploying the application. The webhook requires
-the new sync_subscription function and the login callback relies on the
-on_auth_user_created trigger.
+The application refuses access when a profile cannot be read, checks every API
+route in the middleware as well as in the route, and the Stripe webhook writes
+through `sync_subscription()`. **Apply the migration before deploying the
+code.** In the other order, Stripe events fail and are retried until the
+function exists.
 
-1. Compare the target migration history with the schema. Version 011 now refers
-   only to profiles: the cleaning procedures migration moved to 031 so that each
-   version number is used once. If 011 previously installed only
-   cleaning_procedures, reconcile the profiles migration and verify its trigger
-   before applying 012 and 013. Do not replay migrations already applied under
-   the same version.
-2. Make sure public.subscriptions exists (012_subscriptions). Migration 032
-   declares a variable of that row type and updates from that table, so it fails
-   without it.
-3. Apply 031 and 032 on staging, in that order. Version 031 recreates the named
-   cleaning procedure policies, so it is safe where the table already exists.
-   Version 032 provisions missing profiles using account creation dates and
-   restores missing Stripe IDs from linked subscriptions. It also drops the
-   profiles_insert_trigger policy; the auth trigger runs as security definer and
-   does not need it. Review any remaining subscriptions without a matching
-   profile and customer before enabling webhooks.
-4. Verify NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY,
-   SUPABASE_SERVICE_ROLE_KEY, STRIPE_SECRET_KEY, STRIPE_PRICE_ID,
-   STRIPE_WEBHOOK_SECRET, CRON_SECRET and NEXT_PUBLIC_SITE_URL in the deployment
-   environment. Keep service credentials server-side.
-5. Test registration, a locked account, trial expiry, and an admin account.
-   API routes now go through the middleware access checks. Knowledge writes and
-   refresh require an authenticated admin session. /api/cron/* is exempt and
-   relies on its own CRON_SECRET check.
-6. In Stripe test mode, check checkout and cancellation, then replay a webhook.
-   Confirm the subscription and profile agree and that blocked and admin roles
-   are preserved. Check failed deliveries before switching to live traffic.
+## What production had before 032 (checked 2027-01-01)
+
+- Applied migrations stop at `030` plus `fix_rls_recursion_and_initplan`, which
+  already moved the profile role checks to `private.is_admin()`.
+- `cleaning_procedures` exists (installed earlier as 011), so `031` only
+  re-creates its policies.
+- `subscriptions` (012) and `admin_audit_logs` (013) were never created. 032
+  creates both when they are missing.
+- `profiles_insert_trigger` still allowed any signed-in user to insert a
+  profile. 032 drops it: new profiles come from `handle_new_user()`.
+- One account had no profile. 032 gives it one with a 14-day trial counted from
+  account creation, so an older account is sent to /upgrade. Set its role if
+  needed.
+
+## Steps
+
+1. Take a database backup. Apply `031_cleaning_procedures.sql`, then
+   `032_access_and_billing.sql` (one transaction). Both are safe to run twice.
+2. Check: a signed-in user reads only their own profile; an admin can list
+   users; `select count(*) from auth.users u left join public.profiles p on
+   p.id = u.id where p.id is null` returns 0.
+3. Environment: `SUPABASE_SERVICE_ROLE_KEY`, `STRIPE_SECRET_KEY`,
+   `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET`, `NEXT_PUBLIC_SITE_URL`,
+   `CRON_SECRET`. Keep service credentials server-side.
+4. Deploy. `/api/cron/*` is exempt from the middleware and checks
+   `CRON_SECRET` itself. Knowledge writes and refresh need an admin session.
+5. In Stripe test mode run a checkout and a cancellation, then resend an event.
+   Admin and blocked roles must not change.
+
+`tests/db/run.sh` runs the migration twice and checks the result against a
+throwaway local Postgres (needs Docker). It never touches Supabase.
+
+Rollback: redeploy the previous version, then run
+`supabase/rollback/032_access_and_billing_down.sql`.

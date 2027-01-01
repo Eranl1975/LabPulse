@@ -1,14 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getUser } from '@/lib/auth';
+import { requireAccess } from '@/lib/access';
 import { generateTroubleshootingPdf } from '@/lib/troubleshooting-pdf';
 import type { RankedAnswerV2 } from '@/lib/types';
 import { isResponseFormat } from '@/lib/quick-summary';
 
 export async function POST(req: NextRequest) {
-  const user = await getUser();
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const access = await requireAccess();
+  if (access.denied) return access.denied;
 
   let body: { answer: RankedAnswerV2; ranked_answer?: RankedAnswerV2; technique: string; vendor?: string; model?: string; issueCategory?: string; format?: unknown };
   try {

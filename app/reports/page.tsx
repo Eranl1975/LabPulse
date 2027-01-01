@@ -10,5 +10,5 @@ export const metadata = {
 export default async function ReportsPage() {
   const user = await getUser();
   if (!user) redirect('/login');
-  return <ReportsClient />;
+  return <ReportsClient userId={user.id} />;
 }

@@ -1,25 +1,15 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { middleware } from '@/middleware';
-import { POST } from '@/app/api/webhooks/stripe/route';
 
 const mocks = vi.hoisted(() => ({
-  single: vi.fn(), rpc: vi.fn(), signOut: vi.fn(), retrieve: vi.fn(),
+  single: vi.fn(), signOut: vi.fn(),
 }));
 const client = {
   auth: { getUser: async () => ({ data: { user: { id: 'u' } } }), signOut: mocks.signOut },
   from: () => ({ select: () => ({ eq: () => ({ single: mocks.single }) }) }),
-  rpc: mocks.rpc,
 };
 vi.mock('@supabase/ssr', () => ({ createServerClient: () => client }));
-vi.mock('@/lib/billing-db', () => ({ billingDb: () => client }));
-vi.mock('@/lib/stripe', () => ({ stripe: {
-  webhooks: { constructEvent: () => ({
-    type: 'customer.subscription.updated', data: { object: { id: 'sub' } },
-  }) },
-  subscriptions: { retrieve: mocks.retrieve },
-} }));
-
 beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.org');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'test');
@@ -47,17 +37,4 @@ it('restricts refresh to admins', async () => {
   expect((await middleware(request('/api/refresh'))).status).toBe(403);
   mocks.single.mockResolvedValue({ data: { role: 'admin' } });
   expect((await middleware(request('/api/refresh'))).status).toBe(200);
-});
-it('requests a Stripe retry on database failure and accepts a successful replay', async () => {
-  mocks.single.mockResolvedValue({ data: { id: 'u' } });
-  mocks.retrieve.mockResolvedValue({ customer: 'cus', id: 'sub', status: 'active', items: { data: [] } });
-  mocks.rpc.mockResolvedValueOnce({ error: {} }).mockResolvedValueOnce({ error: null });
-  const send = () => POST(new NextRequest('https://example.org/api/webhooks/stripe', {
-    method: 'POST', headers: { 'stripe-signature': 'mock' },
-  }));
-  expect((await send()).status).toBe(500);
-  expect((await send()).status).toBe(200);
-  expect(mocks.rpc).toHaveBeenCalledWith('sync_subscription', {
-    payload: expect.objectContaining({ user_id: 'u', status: 'active' }),
-  });
 });

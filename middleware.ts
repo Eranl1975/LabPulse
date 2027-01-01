@@ -1,12 +1,55 @@
-import { hasAppAccess } from '@/lib/auth-shared';
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import { checkRateLimit } from '@/lib/rate-limit';
+import { hasAppAccess, isLocked } from '@/lib/auth-shared';
+import type { UserRole } from '@/lib/database.types';
 
-// AUTH_ROUTES: pages to redirect *away from* when already logged in
-// NOTE: /reset-password is intentionally excluded — users need it after clicking the reset link
 const AUTH_ROUTES = new Set(['/login', '/register', '/forgot-password']);
 const PUBLIC_ROUTES = new Set(['/', '/login', '/register', '/forgot-password', '/reset-password']);
+
+interface AccessProfile { role: UserRole; trial_ends_at: string | null; locked_until: string | null }
+
+// Not cached, so a block, lock or role change applies on the next request.
+async function getProfile(
+  supabase: ReturnType<typeof createServerClient>,
+  userId: string,
+): Promise<AccessProfile | null> {
+  const { data } = await supabase
+    .from('profiles')
+    .select('role, trial_ends_at, locked_until')
+    .eq('id', userId)
+    .single();
+  return data;
+}
+
+/** Access could not be decided: refuse, without a redirect that could loop. */
+function accessUnavailable(api = false) {
+  if (api) {
+    return NextResponse.json({ error: 'Access check unavailable' },
+      { status: 503, headers: { 'Retry-After': '30', 'Cache-Control': 'no-store' } });
+  }
+  return new NextResponse('LabPulse could not verify your account right now. Please try again in a moment.', {
+    status: 503,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '30', 'Cache-Control': 'no-store' },
+  });
+}
+
+/**
+ * End the session, then show the reason on /login. Without ending it, /login
+ * would send the signed-in user straight back here in a redirect loop.
+ */
+async function endSession(
+  request: NextRequest,
+  supabase: ReturnType<typeof createServerClient>,
+  reason: 'blocked' | 'locked',
+) {
+  try { await supabase.auth.signOut({ scope: 'local' }); } catch { /* the cookies are removed below */ }
+  const redirect = NextResponse.redirect(new URL(`/login?error=${reason}`, request.url));
+  for (const { name } of request.cookies.getAll()) {
+    if (name.startsWith('sb-')) redirect.cookies.set(name, '', { path: '/', maxAge: 0 });
+  }
+  return redirect;
+}
 
 // ── Auth audit helper (best-effort) ──
 async function logAuthEvent(
@@ -54,11 +97,11 @@ export async function middleware(request: NextRequest) {
 
   const api = pathname.startsWith('/api/');
   // Auth callbacks, the health check and Vercel Cron (which checks CRON_SECRET
-  // itself and sends no user session) handle their own access.
+  // itself and sends no user session) handle their own access. Every other API
+  // route is checked here as well as in the route itself.
   if (pathname.startsWith('/api/auth/') || pathname === '/api/health' || pathname.startsWith('/api/cron/')) {
     return NextResponse.next();
   }
-  const unavailable = () => NextResponse.json({ error: 'Access check unavailable' }, { status: 503 });
   const forbidden = () => NextResponse.json({ error: 'Access denied' }, { status: 403 });
 
   // Build response that will carry refreshed session cookies
@@ -66,7 +109,7 @@ export async function middleware(request: NextRequest) {
 
   // Guard: only create Supabase client if env vars are available
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
-    return PUBLIC_ROUTES.has(pathname) ? response : unavailable();
+    return PUBLIC_ROUTES.has(pathname) ? response : accessUnavailable(api);
   }
 
   const supabase = createServerClient(
@@ -110,29 +153,20 @@ export async function middleware(request: NextRequest) {
       return NextResponse.redirect(url);
     }
 
-    // Fetch profile for role/lock checks. Not cached, so a block, lock or role
-    // change applies on the next request.
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('role, trial_ends_at, locked_until')
-      .eq('id', user.id)
-      .single();
+    const profile = await getProfile(supabase, user.id);
 
-    if (!profile) return unavailable();
-    if (profile.role === 'blocked_user' ||
-        (profile.locked_until && Date.parse(profile.locked_until) > Date.now())) {
-      await logAuthEvent(supabase, user.id,
-        profile.role === 'blocked_user' ? 'auth_blocked' : 'auth_locked',
-        profile.role === 'blocked_user' ? 'blocked_user' : 'account_locked');
+    if (!profile) return accessUnavailable(api);
+
+    if (profile.role === 'blocked_user') {
+      await logAuthEvent(supabase, user.id, 'auth_blocked', 'blocked_user');
       if (api) return forbidden();
-      const { error } = await supabase.auth.signOut({ scope: 'local' });
-      if (error) return forbidden();
-      const reason = profile.role === 'blocked_user' ? 'blocked' : 'locked';
-      const redirect = NextResponse.redirect(new URL('/login?error=' + reason, request.url));
-      response.cookies.getAll().forEach(cookie => redirect.cookies.set(cookie));
-      return redirect;
+      return endSession(request, supabase, 'blocked');
     }
-
+    if (isLocked(profile)) {
+      await logAuthEvent(supabase, user.id, 'auth_locked', 'account_locked');
+      if (api) return forbidden();
+      return endSession(request, supabase, 'locked');
+    }
     const adminOnly = pathname.startsWith('/admin') || pathname.startsWith('/api/admin/') ||
       pathname === '/api/refresh' || (pathname === '/api/knowledge' && request.method !== 'GET');
     if (adminOnly && profile.role !== 'admin') {
@@ -143,9 +177,11 @@ export async function middleware(request: NextRequest) {
       await logAuthEvent(supabase, user.id, 'auth_trial_expired', 'trial_expired');
       return api ? forbidden() : NextResponse.redirect(new URL('/upgrade?reason=trial_expired', request.url));
     }
+
     return response;
   } catch {
-    return PUBLIC_ROUTES.has(pathname) ? response : unavailable();
+    // Supabase unreachable: public pages still open, protected ones do not.
+    return PUBLIC_ROUTES.has(pathname) ? response : accessUnavailable(api);
   }
 }
 

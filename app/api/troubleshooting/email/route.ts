@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getUser } from '@/lib/auth';
+import { requireAccess } from '@/lib/access';
 import { checkRateLimit } from '@/lib/rate-limit';
 import type { RankedAnswer, RankedAnswerV2 } from '@/lib/types';
 // RankedAnswerV2 is kept for the request body type below.
@@ -23,13 +23,9 @@ function sanitizeHeaderValue(value: string): string {
 
 export async function POST(req: NextRequest) {
   // ── Auth ──────────────────────────────────────────────────────────────────────
-  const user = await getUser();
-  if (!user) {
-    return NextResponse.json(
-      { error: 'Unauthorized. Please log in to use LabPulse.' },
-      { status: 401 },
-    );
-  }
+  const access = await requireAccess();
+  if (access.denied) return access.denied;
+  const { user } = access;
 
   // ── Rate limit ────────────────────────────────────────────────────────────────
   if (!checkRateLimit(`email:${user.id}`, RATE_LIMIT, RATE_WINDOW)) {

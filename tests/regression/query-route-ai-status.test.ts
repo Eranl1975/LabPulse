@@ -8,7 +8,7 @@ import Anthropic from '@anthropic-ai/sdk';
 
 vi.mock('@/lib/auth', () => ({
   getUser: async () => ({ id: 'user-1', email: 'test@example.com' }),
-  getProfile: async () => null,
+  getProfile: async () => ({ role: 'paid_user', trial_ends_at: null, locked_until: null }),
 }));
 vi.mock('@/lib/rate-limit', () => ({
   checkQueryRateLimit: () => true,

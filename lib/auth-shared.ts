@@ -12,6 +12,10 @@ export function hasAppAccess(profile: Pick<Profile, 'role' | 'trial_ends_at'>): 
   return false;
 }
 
+export function isLocked(profile: Pick<Profile, 'locked_until'>): boolean {
+  return !!profile.locked_until && new Date(profile.locked_until) > new Date();
+}
+
 export function isAdmin(profile: Profile): boolean {
   return profile.role === 'admin';
 }
